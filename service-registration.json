@@ -18,7 +18,8 @@
       "telemetry_property": {
         "slug": "ledger",
         "name": "Bank8:Ledger Telemetry"
-      }
+      },
+      "exposure": "internal"
     }
   ]
 }
