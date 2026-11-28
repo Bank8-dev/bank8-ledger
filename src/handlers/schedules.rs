@@ -1061,9 +1061,17 @@ async fn run_scheduled_work(
         }
     }
 
-    // Submit every generated instruction as ONE atomic posting batch (same
-    // engine as POST /v1/postings). Idempotency key = schedule identity +
-    // UTC date - a Cron retry on the same day dedupes.
+    // Submit every generated instruction as ONE atomic posting batch.
+    //
+    // This writes the batch itself rather than delegating to the interactive
+    // handler, because a scheduled run has no HTTP request to carry auth and
+    // the batch is generated rather than submitted. What it must NOT do is skip
+    // the engine's rules: `check_double_entry` (the validator the interactive
+    // path uses) runs against the whole batch below, so a scheduled batch is
+    // held to the same double-entry invariant as any other movement.
+    //
+    // Idempotency key = schedule identity + UTC date, so a Cron retry on the
+    // same day dedupes.
     if !generated.is_empty() {
         let batch_id = format!(
             "sched-{schedule_type}-{}",
@@ -1074,6 +1082,34 @@ async fn run_scheduled_work(
             ledger_schedule_key(schedule_type, account_id),
             chrono::Utc::now().format("%Y%m%d")
         );
+
+        // Double-entry validation (CAP-3) - the SAME check the interactive
+        // path runs at `postings.rs`, applied to the whole batch BEFORE any row
+        // is written.
+        //
+        // The per-instruction guard in the loop below catches a single
+        // degenerate leg, but it cannot see an imbalance ACROSS legs: two
+        // instructions that each move money yet do not net per denomination
+        // would have committed. That is exactly the invariant the ledger exists
+        // to enforce, so the batch is translated into the engine's own type and
+        // validated here rather than trusted because it was generated.
+        let for_validation: Vec<crate::handlers::postings::PostingInstruction> = generated
+            .iter()
+            .map(|i| crate::handlers::postings::PostingInstruction {
+                instruction_type: i.instruction_type.clone(),
+                debit_account: i.debit_account,
+                credit_account: i.credit_account,
+                debit_address: i.debit_address.clone(),
+                credit_address: i.credit_address.clone(),
+                amount: i.amount.clone(),
+                denomination: i.denomination.clone(),
+                value_timestamp: i.value_timestamp,
+                description: i.description.clone(),
+            })
+            .collect();
+        crate::handlers::postings::check_double_entry(&for_validation)
+            .map_err(|e| format!("scheduled batch refused: {e}"))?;
+
         let mut tx = state
             .pool
             .begin()
@@ -1698,5 +1734,79 @@ mod schedule_tests {
             CounterpartyKind::AccruedInterestPayable.parameter_key(),
             "accrued_interest_payable_account"
         );
+    }
+
+    /// CAP-3: a scheduled batch is held to the same double-entry invariant as
+    /// an interactive one.
+    ///
+    /// The per-instruction guard catches a single degenerate leg, but it cannot
+    /// see an imbalance ACROSS legs: two instructions that each move money yet
+    /// do not net per denomination would previously have committed. This proves
+    /// the batch-level check now refuses that, which is the invariant the
+    /// ledger exists to enforce.
+    mod batch_double_entry {
+        use crate::handlers::postings::{check_double_entry, PostingInstruction};
+        use uuid::Uuid;
+
+        fn instr(instruction_type: &str, amount: &str, denom: &str) -> PostingInstruction {
+            PostingInstruction {
+                instruction_type: instruction_type.into(),
+                debit_account: Uuid::new_v4(),
+                credit_account: Uuid::new_v4(),
+                debit_address: "DEFAULT".into(),
+                credit_address: "DEFAULT".into(),
+                amount: amount.into(),
+                denomination: denom.into(),
+                value_timestamp: None,
+                description: None,
+            }
+        }
+
+        #[test]
+        fn a_two_leg_scheduled_batch_must_net() {
+            // 100 out, 60 + 40 in: balanced, so a schedule that splits a fee
+            // across two income lines is accepted.
+            let balanced = vec![
+                instr("FEE_APPLICATION", "100.00", "CAD"),
+                instr("DEPOSIT", "60.00", "CAD"),
+                instr("DEPOSIT", "40.00", "CAD"),
+            ];
+            assert!(check_double_entry(&balanced).is_ok());
+
+            // 100 out but only 60 + 39 in: a cent unaccounted for. Previously
+            // this committed; it is now refused before any row is written.
+            let imbalanced = vec![
+                instr("FEE_APPLICATION", "100.00", "CAD"),
+                instr("DEPOSIT", "60.00", "CAD"),
+                instr("DEPOSIT", "39.00", "CAD"),
+            ];
+            assert!(
+                check_double_entry(&imbalanced).is_err(),
+                "a scheduled batch that does not net must be refused"
+            );
+        }
+
+        #[test]
+        fn denominations_are_validated_separately_in_a_scheduled_batch() {
+            // A CAD surplus cannot mask a USD shortfall: they are different
+            // money and cannot cancel.
+            let batch = vec![
+                instr("FEE_APPLICATION", "100.00", "USD"),
+                instr("DEPOSIT", "90.00", "USD"),
+                instr("FEE_APPLICATION", "90.00", "CAD"),
+                instr("DEPOSIT", "100.00", "CAD"),
+            ];
+            assert!(
+                check_double_entry(&batch).is_err(),
+                "pooling the denominations would wrongly pass this batch"
+            );
+        }
+
+        #[test]
+        fn a_single_scheduled_instruction_stays_valid() {
+            // The common case: one fee, one counterparty. It balances by
+            // construction, and the check must not reject it.
+            assert!(check_double_entry(&[instr("FEE_APPLICATION", "9.99", "CAD")]).is_ok());
+        }
     }
 }
