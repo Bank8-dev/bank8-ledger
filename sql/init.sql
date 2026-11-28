@@ -1352,3 +1352,63 @@ BEGIN
         GRANT SELECT, INSERT, UPDATE ON ledger.holds TO bank8_ledger_service;
     END IF;
 END $$;
+
+-- ── Term deposits (fixed + recurring) ─────────────────────────────────────
+--
+-- A savings account is open-ended; a term deposit is a commitment. The product
+-- defines the term, the rate and what breaking it costs, and the schedule of
+-- instalments for a recurring deposit.
+--
+-- The deposit is a ledger account like any other - money still moves by posting.
+-- This table holds the *contract*: what was committed, for how long, on what
+-- terms. Keeping it separate from the account means a deposit can be repriced
+-- or broken without touching the balance model, and the account row stays a
+-- position rather than a contract.
+
+CREATE TABLE IF NOT EXISTS ledger.term_deposits (
+    id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    env_id           UUID NOT NULL,
+    account_id       UUID NOT NULL REFERENCES ledger.accounts(id),
+    -- fixed_deposit | recurring_deposit
+    kind             TEXT NOT NULL CHECK (kind IN ('fixed_deposit', 'recurring_deposit')),
+    denomination     TEXT NOT NULL,
+    -- Committed principal, or per-instalment amount for a recurring deposit.
+    principal        NUMERIC(28,10) NOT NULL CHECK (principal > 0),
+    term_months      INTEGER NOT NULL CHECK (term_months > 0),
+    annual_rate      NUMERIC(12,8) NOT NULL DEFAULT 0 CHECK (annual_rate >= 0),
+    -- Months between instalments; 0 or NULL for a fixed deposit.
+    instalment_months INTEGER NOT NULL DEFAULT 0,
+    start_date       DATE NOT NULL,
+    maturity_date    DATE NOT NULL,
+    -- none | days_of_interest | percent_of_interest | percent_of_principal
+    penalty_kind     TEXT NOT NULL DEFAULT 'none'
+        CHECK (penalty_kind IN ('none', 'days_of_interest', 'percent_of_interest', 'percent_of_principal')),
+    penalty_value    NUMERIC(28,10) NOT NULL DEFAULT 0,
+    -- open | matured | closed_early
+    status           TEXT NOT NULL DEFAULT 'open'
+        CHECK (status IN ('open', 'matured', 'closed_early')),
+    closed_at        TIMESTAMPTZ,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- One open deposit per account: an account cannot be two contracts at once.
+    CONSTRAINT term_deposit_maturity_after_start CHECK (maturity_date > start_date)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_one_open_term_deposit
+    ON ledger.term_deposits (account_id) WHERE status = 'open';
+CREATE INDEX IF NOT EXISTS idx_ledger_term_deposits_maturing
+    ON ledger.term_deposits (env_id, maturity_date) WHERE status = 'open';
+
+ALTER TABLE ledger.term_deposits ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ledger.term_deposits FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS term_deposits_dml ON ledger.term_deposits;
+CREATE POLICY term_deposits_dml ON ledger.term_deposits
+    USING (sentin8_context_initialized() AND env_id = sentin8_current_env_id())
+    WITH CHECK (sentin8_context_initialized() AND env_id = sentin8_current_env_id());
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'bank8_ledger_service') THEN
+        GRANT SELECT, INSERT, UPDATE ON ledger.term_deposits TO bank8_ledger_service;
+    END IF;
+END $$;

@@ -8,6 +8,7 @@
 pub mod auth;
 pub mod config;
 pub mod cron_client;
+pub mod deposits;
 pub mod func_hooks;
 pub mod handlers;
 pub mod holds;

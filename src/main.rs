@@ -20,6 +20,7 @@ mod auth;
 mod config;
 #[allow(dead_code)]
 mod cron_client;
+mod deposits;
 #[allow(dead_code)]
 mod func_hooks;
 #[allow(dead_code)]
