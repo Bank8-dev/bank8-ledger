@@ -284,17 +284,48 @@ pub fn on_schedule_interest_accrual(
     if !ctx.has_module("deposit-interest-accrual") {
         return Ok(Decimal::ZERO);
     }
-    // Tiered interest rates: parameters has rate_tiers [{min_balance, rate}]
+    // The product's terms are data. `compute_tiered_rate` resolves the rate for
+    // this balance; the method, compounding, posting cadence and day count are
+    // separate parameters so a product can be redefined without a redeploy.
     let rate = compute_tiered_rate(ctx, current_balance);
-    // Daily accrual = balance * rate / 365
-    let days_in_year = Decimal::from(365);
-    let accrued = current_balance * rate / days_in_year;
-    let precision = ctx
-        .param_dec("accrual_precision")
-        .unwrap_or(Decimal::new(1, 2)); // default 0.01
-                                        // Round to precision
-    let rounded = (accrued / precision).round() * precision;
-    Ok(rounded)
+    let terms = crate::interest::InterestTerms {
+        method: ctx
+            .param_str("interest_calculation_method")
+            .and_then(crate::interest::InterestMethod::parse)
+            .unwrap_or(crate::interest::InterestMethod::DailyBalance),
+        compounding: ctx
+            .param_str("interest_compounding_period")
+            .and_then(crate::interest::CompoundingPeriod::parse)
+            .unwrap_or(crate::interest::CompoundingPeriod::Never),
+        posting: ctx
+            .param_str("interest_posting_period")
+            .and_then(crate::interest::PostingPeriod::parse)
+            .unwrap_or(crate::interest::PostingPeriod::Monthly),
+        day_count: ctx
+            .param_str("interest_day_count")
+            .and_then(crate::interest::DayCount::parse)
+            .unwrap_or(crate::interest::DayCount::ActualThreeSixtyFive),
+        annual_rate: rate,
+        scale: ctx
+            .param_dec("accrual_precision")
+            .map(|p| p.normalize().scale())
+            .unwrap_or(2),
+    };
+
+    // One day's accrual on the balance. A single-day period keeps the previous
+    // behaviour exactly when no new parameters are set - the defaults reproduce
+    // `balance * rate / 365` - so an existing product is unaffected.
+    match crate::interest::daily_accrual(&terms, current_balance) {
+        Ok(accrued) => Ok(accrued),
+        // An overdrawn deposit earns nothing rather than erroring the run: the
+        // balance is a legitimate state, just not an interest-bearing one.
+        Err(crate::interest::InterestError::NegativeBalance { .. }) => Ok(Decimal::ZERO),
+        Err(e) => Err(ModuleError {
+            module: "deposit-interest-accrual".into(),
+            message: format!("interest accrual: {e}"),
+            code: "INTEREST_ACCRUAL_INVALID".into(),
+        }),
+    }
 }
 
 fn compute_tiered_rate(ctx: &ModuleContext, balance: Decimal) -> Decimal {
