@@ -513,10 +513,7 @@ pub fn routes(
             post(handlers::processing_groups::resume_processing_group),
         )
         // LEDG-1: end-of-day balance history
-        .route(
-            "/v1/business-date",
-            get(handlers::eod::get_business_date),
-        )
+        .route("/v1/business-date", get(handlers::eod::get_business_date))
         .route("/v1/eod/close", post(handlers::eod::close_business_date))
         .route(
             "/v1/accounts/{id}/balances/history",

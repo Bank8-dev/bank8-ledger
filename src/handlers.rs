@@ -57,12 +57,12 @@ pub mod balances_v2;
 pub mod bulk_batches;
 pub mod calendar;
 pub mod contracts;
+pub mod eod;
 pub mod internal_accounts;
 pub mod journal;
 pub mod parameters_ext;
 pub mod plans;
 pub mod processing_groups;
-pub mod eod;
 pub mod schedule_tags;
 pub mod streams;
 

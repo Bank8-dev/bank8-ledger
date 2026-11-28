@@ -368,9 +368,7 @@ pub async fn account_balance_history(
                 address: r.get("address"),
                 phase: r.get("phase"),
                 business_date: r.get("business_date"),
-                amount: r
-                    .get::<Decimal, _>("amount")
-                    .to_string(),
+                amount: r.get::<Decimal, _>("amount").to_string(),
             })
             .collect(),
     ))

@@ -377,11 +377,19 @@ pub async fn create_posting(
                   debit_address, credit_address, amount, denomination, value_timestamp, status)
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'accepted')"#,
         )
-        .bind(a.env_id()).bind(posting_id)
-        .bind(&instr.instruction_type).bind(instr.debit_account).bind(instr.credit_account)
-        .bind(&instr.debit_address).bind(&instr.credit_address)
-        .bind(amount).bind(&instr.denomination).bind(value_ts)
-        .execute(&mut *tx).await.map_err(err_db)?;
+        .bind(a.env_id())
+        .bind(posting_id)
+        .bind(&instr.instruction_type)
+        .bind(instr.debit_account)
+        .bind(instr.credit_account)
+        .bind(&instr.debit_address)
+        .bind(&instr.credit_address)
+        .bind(amount)
+        .bind(&instr.denomination)
+        .bind(value_ts)
+        .execute(&mut *tx)
+        .await
+        .map_err(err_db)?;
 
         // Update balances: debit decreases, credit increases (COMMITTED phase).
         // The ADDRESS comes from the instruction (CAP-2): `DEFAULT` is the live
@@ -1153,11 +1161,19 @@ async fn create_posting_inner(
                   debit_address, credit_address, amount, denomination, value_timestamp, status)
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10, now()), 'accepted')"#,
         )
-        .bind(env_id).bind(posting_id)
-        .bind(&instr.instruction_type).bind(instr.debit_account).bind(instr.credit_account)
-        .bind(&instr.debit_address).bind(&instr.credit_address)
-        .bind(amount).bind(&instr.denomination).bind(instr.value_timestamp)
-        .execute(&mut *tx).await.map_err(err_db)?;
+        .bind(env_id)
+        .bind(posting_id)
+        .bind(&instr.instruction_type)
+        .bind(instr.debit_account)
+        .bind(instr.credit_account)
+        .bind(&instr.debit_address)
+        .bind(&instr.credit_address)
+        .bind(amount)
+        .bind(&instr.denomination)
+        .bind(instr.value_timestamp)
+        .execute(&mut *tx)
+        .await
+        .map_err(err_db)?;
         let (debit_delta, credit_delta) = if debits_source(&instr.instruction_type) {
             (-amount, amount)
         } else {

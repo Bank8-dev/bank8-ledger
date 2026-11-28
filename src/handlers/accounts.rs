@@ -143,10 +143,7 @@ async fn next_account_number(
     .await
     .map_err(err_db)?;
 
-    let next: u64 = max_number
-        .and_then(|n| n.parse::<u64>().ok())
-        .unwrap_or(0)
-        + 1;
+    let next: u64 = max_number.and_then(|n| n.parse::<u64>().ok()).unwrap_or(0) + 1;
     Ok(format!("{next:010}"))
 }
 
@@ -304,8 +301,12 @@ pub async fn create_account(
     // The account's side: a customer asset product (loan, credit line) grows
     // with a credit; deposits and internal plumbing are liabilities.
     let tside = match req.product_type.as_deref() {
-        Some("loan") | Some("mortgage") | Some("credit_card") | Some("line_of_credit")
-        | Some("bnpl") | Some("home_loan_redraw") => "ASSET",
+        Some("loan")
+        | Some("mortgage")
+        | Some("credit_card")
+        | Some("line_of_credit")
+        | Some("bnpl")
+        | Some("home_loan_redraw") => "ASSET",
         _ => "LIABILITY",
     };
     let permitted_denominations: Vec<String> = vec![req.denomination.clone()];
@@ -319,13 +320,20 @@ pub async fn create_account(
                      nickname, status, denomination, opened_at, closed_at, created_at,
                      NULL::numeric AS current_balance"#,
     )
-    .bind(env_id).bind(effective_customer_id).bind(req.product_id)
-    .bind(&req.account_type).bind(req.product_type.as_deref()).bind(req.nickname.as_deref())
-    .bind(&req.denomination).bind(status)
+    .bind(env_id)
+    .bind(effective_customer_id)
+    .bind(req.product_id)
+    .bind(&req.account_type)
+    .bind(req.product_type.as_deref())
+    .bind(req.nickname.as_deref())
+    .bind(&req.denomination)
+    .bind(status)
     .bind(account_number.as_deref())
     .bind(&permitted_denominations)
     .bind(tside)
-    .fetch_one(&mut *conn).await.map_err(err_db)?;
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(err_db)?;
     let account = row_to_account(&row);
     // Story - emit account.created event to outbox.
     super::emit_event(

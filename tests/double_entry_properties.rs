@@ -69,7 +69,10 @@ fn a_single_instruction_is_always_valid() {
 
 #[test]
 fn an_empty_batch_is_valid() {
-    assert!(check_double_entry(&[]).is_ok(), "nothing cannot be unbalanced");
+    assert!(
+        check_double_entry(&[]).is_ok(),
+        "nothing cannot be unbalanced"
+    );
 }
 
 #[test]

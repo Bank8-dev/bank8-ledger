@@ -1155,11 +1155,18 @@ async fn run_scheduled_work(
                       debit_address, credit_address, amount, denomination, value_timestamp, status)
                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now(), 'accepted')"#,
             )
-            .bind(env_id).bind(posting_id)
-            .bind(&instr.instruction_type).bind(instr.debit_account).bind(instr.credit_account)
-            .bind(&instr.debit_address).bind(&instr.credit_address)
-            .bind(amount).bind(&instr.denomination)
-            .execute(&mut *tx).await.map_err(|e| format!("insert instruction: {e}"))?;
+            .bind(env_id)
+            .bind(posting_id)
+            .bind(&instr.instruction_type)
+            .bind(instr.debit_account)
+            .bind(instr.credit_account)
+            .bind(&instr.debit_address)
+            .bind(&instr.credit_address)
+            .bind(amount)
+            .bind(&instr.denomination)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("insert instruction: {e}"))?;
             // Debit decreases (fees charge the account), credit increases.
             // The ADDRESS comes from the instruction (CAP-2).
             sqlx::query(
@@ -1280,7 +1287,13 @@ async fn push_fee(
     let counterparty = resolve_counterparty(pool, env_id, kind, params, denom).await;
     match counterparty {
         Some(counterparty) if counterparty != acc_id => {
-            generated.push(fee_instruction(acc_id, counterparty, denom, fee, description));
+            generated.push(fee_instruction(
+                acc_id,
+                counterparty,
+                denom,
+                fee,
+                description,
+            ));
             results.push(serde_json::json!({
                 "account_id": acc_id,
                 "fee": fee.to_string(),
@@ -1676,7 +1689,10 @@ mod schedule_tests {
         let instr = fee_instruction(acct, income, "CAD", Decimal::new(1050, 2), "monthly fee");
         assert_eq!(instr.instruction_type, "FEE_APPLICATION");
         assert_eq!(instr.debit_account, acct, "the customer is charged");
-        assert_eq!(instr.credit_account, income, "a distinct income account receives");
+        assert_eq!(
+            instr.credit_account, income,
+            "a distinct income account receives"
+        );
         assert_ne!(
             instr.debit_account, instr.credit_account,
             "a self-referencing fee nets to zero and charges nothing"
@@ -1703,8 +1719,14 @@ mod schedule_tests {
     /// resolver always has a target when the ledger has been seeded.
     #[test]
     fn counterparty_keys_match_the_seeded_accounts() {
-        assert_eq!(CounterpartyKind::MaintenanceFeeIncome.seeded_key(), "maintenance_fee_income");
-        assert_eq!(CounterpartyKind::InactivityFeeIncome.seeded_key(), "inactivity_fee_income");
+        assert_eq!(
+            CounterpartyKind::MaintenanceFeeIncome.seeded_key(),
+            "maintenance_fee_income"
+        );
+        assert_eq!(
+            CounterpartyKind::InactivityFeeIncome.seeded_key(),
+            "inactivity_fee_income"
+        );
         assert_eq!(
             CounterpartyKind::MinimumBalanceFeeIncome.seeded_key(),
             "minimum_balance_fee_income"
@@ -1724,12 +1746,18 @@ mod schedule_tests {
             CounterpartyKind::MaintenanceFeeIncome.parameter_key(),
             "monthly_maintenance_fee_income_account"
         );
-        assert_eq!(CounterpartyKind::InactivityFeeIncome.parameter_key(), "inactivity_fee_income_account");
+        assert_eq!(
+            CounterpartyKind::InactivityFeeIncome.parameter_key(),
+            "inactivity_fee_income_account"
+        );
         assert_eq!(
             CounterpartyKind::MinimumBalanceFeeIncome.parameter_key(),
             "minimum_balance_fee_income_account"
         );
-        assert_eq!(CounterpartyKind::InterestPaid.parameter_key(), "interest_paid_account");
+        assert_eq!(
+            CounterpartyKind::InterestPaid.parameter_key(),
+            "interest_paid_account"
+        );
         assert_eq!(
             CounterpartyKind::AccruedInterestPayable.parameter_key(),
             "accrued_interest_payable_account"

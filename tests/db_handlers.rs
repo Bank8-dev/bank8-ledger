@@ -660,13 +660,12 @@ async fn a_snapshot_cannot_be_updated_or_deleted() {
     let _ = tx.rollback().await;
 
     let mut tx = probe().await;
-    let delete_attempt = sqlx::query(
-        "DELETE FROM balance_snapshots WHERE account_id = $1 AND env_id = $2",
-    )
-    .bind(account_id)
-    .bind(env_id)
-    .execute(&mut *tx)
-    .await;
+    let delete_attempt =
+        sqlx::query("DELETE FROM balance_snapshots WHERE account_id = $1 AND env_id = $2")
+            .bind(account_id)
+            .bind(env_id)
+            .execute(&mut *tx)
+            .await;
     assert!(
         delete_attempt.is_err(),
         "a snapshot must be refused DELETE, got {:?} rows affected",
@@ -719,13 +718,11 @@ async fn the_business_date_advances_by_one_day_at_a_time() {
 
     // Establish the cursor, then advance it from a fixed date so the assertion
     // does not depend on today's date.
-    sqlx::query(
-        "INSERT INTO business_dates (env_id, business_date) VALUES ($1, '2026-11-27')",
-    )
-    .bind(env_id)
-    .execute(&mut *tx)
-    .await
-    .expect("cursor");
+    sqlx::query("INSERT INTO business_dates (env_id, business_date) VALUES ($1, '2026-11-27')")
+        .bind(env_id)
+        .execute(&mut *tx)
+        .await
+        .expect("cursor");
 
     // Guarded like the handler: advance only if still sitting on the date.
     let moved = sqlx::query(
@@ -779,11 +776,7 @@ async fn the_business_date_advances_by_one_day_at_a_time() {
 // these complement it by proving the storage layer agrees.
 
 /// Seed a product and `n` accounts, returning their ids.
-async fn seed_accounts(
-    pool: &sqlx::PgPool,
-    env_id: Uuid,
-    count: usize,
-) -> Vec<Uuid> {
+async fn seed_accounts(pool: &sqlx::PgPool, env_id: Uuid, count: usize) -> Vec<Uuid> {
     let mut tx = pool.begin().await.expect("seed tx");
     sqlx::query("SELECT sentin8_set_tenant_context($1, NULL, 'm2m', 'holder:view-all', false, false, false, NULL, 'ledger')")
         .bind(env_id)
