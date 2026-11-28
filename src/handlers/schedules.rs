@@ -1147,6 +1147,9 @@ async fn run_scheduled_work(
     // Idempotency key = schedule identity + UTC date, so a Cron retry on the
     // same day dedupes.
     if !generated.is_empty() {
+        // product id -> (modules, parameters), loaded once per product.
+        let mut module_cache: std::collections::HashMap<Uuid, (Vec<String>, serde_json::Value)> =
+            std::collections::HashMap::new();
         let batch_id = format!(
             "sched-{schedule_type}-{}",
             chrono::Utc::now().format("%Y%m%d")
@@ -1183,6 +1186,78 @@ async fn run_scheduled_work(
             .collect();
         crate::handlers::postings::check_double_entry(&for_validation)
             .map_err(|e| format!("scheduled batch refused: {e}"))?;
+
+        // Module validation (CAP-3 remainder). The per-instruction degenerate
+        // guard and the batch balance check above enforce the *ledger's* rules;
+        // this enforces the *product's* - limits, maximum balance, overdraft.
+        //
+        // The interactive path runs these at `postings.rs`; a scheduled batch
+        // used to skip them, so a fee schedule could push an account past a
+        // product limit that an interactively-submitted posting would have been
+        // refused for. Daily totals are summed across the whole batch per
+        // (account, type) for the same reason as there: a batch must not split
+        // around a daily cap.
+        for (idx, instr) in generated.iter().enumerate() {
+            let amount: Decimal = instr.amount.parse().unwrap_or(Decimal::ZERO);
+            let (modules, params) =
+                load_product_modules(state, env_id, instr.debit_account, &mut module_cache)
+                    .await
+                    .map_err(|e| format!("module context for {}: {e}", instr.debit_account))?;
+            let current_balance =
+                current_committed_balance(state, env_id, instr.debit_account, &instr.denomination)
+                    .await
+                    .map_err(|e| format!("balance for {}: {e}", instr.debit_account))?;
+
+            let sum_for = |kind: &str| -> Decimal {
+                generated
+                    .iter()
+                    .filter(|i| {
+                        i.debit_account == instr.debit_account
+                            && i.instruction_type.eq_ignore_ascii_case(kind)
+                    })
+                    .map(|i| i.amount.parse::<Decimal>().unwrap_or(Decimal::ZERO))
+                    .fold(Decimal::ZERO, |acc, x| acc + x)
+            };
+            let deposit_total = sum_for("DEPOSIT");
+            let withdrawal_total = sum_for("WITHDRAWAL");
+            let type_total = sum_for(&instr.instruction_type);
+            let _ = idx;
+
+            let ctx = crate::modules::ModuleContext {
+                product_parameters: &params,
+                modules: &modules,
+                instance_params: &serde_json::Value::Null,
+            };
+            // The "before this instruction" totals exclude this one, matching
+            // the interactive path's arithmetic.
+            let this_type_total = if instr.instruction_type.eq_ignore_ascii_case("DEPOSIT") {
+                deposit_total - amount
+            } else {
+                deposit_total
+            };
+            let this_withdrawal_total = if instr.instruction_type.eq_ignore_ascii_case("WITHDRAWAL")
+            {
+                withdrawal_total - amount
+            } else {
+                withdrawal_total
+            };
+            if let Err(e) = crate::modules::validate_posting(
+                &ctx,
+                instr,
+                current_balance,
+                this_type_total,
+                this_withdrawal_total,
+                type_total - amount,
+            ) {
+                tracing::warn!(
+                    error = %e,
+                    schedule_type = %schedule_type,
+                    account = %instr.debit_account,
+                    "scheduled instruction rejected by module validation"
+                );
+                return Err(format!("scheduled batch refused by module validation: {e}"));
+            }
+        }
 
         let mut tx = state
             .pool
@@ -1911,4 +1986,68 @@ mod schedule_tests {
             assert!(check_double_entry(&[instr("FEE_APPLICATION", "9.99", "CAD")]).is_ok());
         }
     }
+}
+
+/// Load a product's modules and parameters for the account that a posting
+/// debits. Returns empty defaults when the account or product is missing: a
+/// product with no modules validates nothing, which is the correct behaviour
+/// for an unconfigured account.
+async fn load_product_modules(
+    state: &AppState,
+    env_id: Uuid,
+    account_id: Uuid,
+    cache: &mut std::collections::HashMap<Uuid, (Vec<String>, serde_json::Value)>,
+) -> Result<(Vec<String>, serde_json::Value), String> {
+    use sqlx::Row as _;
+    let row = sqlx::query(
+        r#"SELECT p.id AS product_id, p.parameters, p.modules
+             FROM accounts a JOIN products p ON p.id = a.product_id
+            WHERE a.id = $1 AND a.env_id = $2"#,
+    )
+    .bind(account_id)
+    .bind(env_id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| format!("load product for {account_id}: {e}"))?;
+    let Some(row) = row else {
+        return Ok((vec![], serde_json::Value::Null));
+    };
+    let pid: Uuid = row.get("product_id");
+    if let Some(hit) = cache.get(&pid) {
+        return Ok(hit.clone());
+    }
+    let params: serde_json::Value = row.get("parameters");
+    let modules_val: serde_json::Value = row.get("modules");
+    let modules: Vec<String> = modules_val
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| m.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let v = (modules, params);
+    cache.insert(pid, v.clone());
+    Ok(v)
+}
+
+/// Committed balance of an account at the DEFAULT address, or zero.
+async fn current_committed_balance(
+    state: &AppState,
+    env_id: Uuid,
+    account_id: Uuid,
+    denomination: &str,
+) -> Result<Decimal, String> {
+    let balance: Option<Decimal> = sqlx::query_scalar(
+        r#"SELECT amount FROM balances
+            WHERE env_id = $1 AND account_id = $2 AND denomination = $3
+              AND address = 'DEFAULT' AND phase = 'COMMITTED'"#,
+    )
+    .bind(env_id)
+    .bind(account_id)
+    .bind(denomination)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| format!("balance {account_id}: {e}"))?;
+    Ok(balance.unwrap_or(Decimal::ZERO))
 }
