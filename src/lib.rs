@@ -6,6 +6,7 @@
 //! Sentin8 Ledger - library re-exports for integration tests.
 
 pub mod auth;
+pub mod collections;
 pub mod config;
 pub mod cron_client;
 pub mod deposits;

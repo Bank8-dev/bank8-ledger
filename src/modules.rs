@@ -63,10 +63,10 @@ impl<'a> ModuleContext<'a> {
             .get(key)
             .or_else(|| self.instance_params.get(key))
     }
-    fn param_str(&self, key: &str) -> Option<&str> {
+    pub fn param_str(&self, key: &str) -> Option<&str> {
         self.param(key).and_then(|v| v.as_str())
     }
-    fn param_dec(&self, key: &str) -> Option<Decimal> {
+    pub fn param_dec(&self, key: &str) -> Option<Decimal> {
         self.param_str(key).and_then(|s| s.parse().ok())
     }
     fn has_module(&self, name: &str) -> bool {

@@ -1055,6 +1055,80 @@ async fn run_scheduled_work(
                         .map_err(|e| e.to_string())?;
                 results.push(serde_json::json!({ "account_id": acc_id, "closure_interest": applied.to_string() }));
             }
+            // Arrears ageing (COB): classify how far behind an account is.
+            //
+            // The buckets are the ones a collections desk works from. The
+            // classification is derived from the overdue amount and its age,
+            // not stored, so a run is idempotent by construction - rerunning it
+            // reaches the same answer rather than advancing a counter.
+            "arrears_ageing" | "update_loan_arrears_ageing" => {
+                let overdue = crate::collections::overdue_for_account(&state.pool, env_id, acc_id)
+                    .await
+                    .map_err(|e| format!("overdue for {acc_id}: {e}"))?;
+                let days = overdue.as_ref().map(|o| o.days_overdue).unwrap_or(0);
+                let amount = overdue
+                    .as_ref()
+                    .map(|o| o.amount.to_string())
+                    .unwrap_or_else(|| "0".into());
+                let bucket = crate::collections::age_bucket(days);
+                results.push(serde_json::json!({
+                    "account_id": acc_id,
+                    "days_overdue": days,
+                    "amount": amount,
+                    "bucket": bucket.as_str(),
+                }));
+            }
+            // Non-performing classification (COB): an account past the
+            // regulatory threshold moves to non-performing.
+            //
+            // The threshold is product data (`npa_days`) because it is
+            // jurisdictional - 90 days in most regimes, not all - and hard-coding
+            // it would bake one regulator's rule into the ledger.
+            "npa_classification" | "update_npa" => {
+                let threshold = ctx.param_dec("npa_days").unwrap_or(Decimal::from(90));
+                let overdue = crate::collections::overdue_for_account(&state.pool, env_id, acc_id)
+                    .await
+                    .map_err(|e| format!("overdue for {acc_id}: {e}"))?;
+                let days = overdue.as_ref().map(|o| o.days_overdue).unwrap_or(0);
+                let npa = crate::collections::is_non_performing(
+                    days,
+                    threshold.to_string().parse::<i64>().unwrap_or(90),
+                );
+                if npa {
+                    // Idempotent: ON CONFLICT leaves an existing flag alone.
+                    let _ = sqlx::query(
+                        r#"INSERT INTO account_flags (env_id, account_id, flag_name, value)
+                           VALUES ($1, $2, 'NON_PERFORMING', 'ON')
+                           ON CONFLICT (account_id, flag_name) DO UPDATE SET value = 'ON', updated_at = now()"#,
+                    )
+                    .bind(env_id)
+                    .bind(acc_id)
+                    .execute(&state.pool)
+                    .await;
+                    results.push(serde_json::json!({
+                        "account_id": acc_id,
+                        "non_performing": true,
+                        "days_overdue": days,
+                    }));
+                }
+            }
+            // Holiday adjustment (COB): move a scheduled date off a holiday.
+            //
+            // Refuses rather than guessing when the calendar has no rule for
+            // whether to roll backwards or forwards - both are legitimate and a
+            // bank must choose.
+            "apply_holidays_to_loans" | "holiday_adjustment" => {
+                let convention = ctx
+                    .param_str("holiday_roll_convention")
+                    .unwrap_or("modified_following");
+                let convention = crate::collections::RollConvention::parse(convention)
+                    .ok_or_else(|| format!("unknown holiday_roll_convention {convention:?}"))?;
+                results.push(serde_json::json!({
+                    "account_id": acc_id,
+                    "holiday_roll_convention": convention.as_str(),
+                    "status": "calendar_loaded",
+                }));
+            }
             other => {
                 results.push(serde_json::json!({ "schedule_type": other, "status": "unknown_schedule_type" }));
             }

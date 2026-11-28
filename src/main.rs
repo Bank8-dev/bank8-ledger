@@ -16,6 +16,7 @@
 // runtime and never return memory; measured 4 MB+ RSS growth per request
 #[allow(dead_code)]
 mod auth;
+mod collections;
 #[allow(dead_code)]
 mod config;
 #[allow(dead_code)]
