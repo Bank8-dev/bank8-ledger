@@ -24,6 +24,7 @@ mod cron_client;
 mod func_hooks;
 #[allow(dead_code)]
 mod handlers;
+mod holds;
 mod interest;
 mod ledger_aliases;
 #[allow(dead_code)]

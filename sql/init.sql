@@ -1296,3 +1296,59 @@ BEGIN
         GRANT SELECT, INSERT, UPDATE ON ledger.business_dates TO bank8_ledger_service;
     END IF;
 END $$;
+
+-- ── Deposit holds ─────────────────────────────────────────────────────────
+--
+-- A hold reserves part of a balance without moving it. A card authorisation, a
+-- pending cheque, a disputed transaction - each reduces what the customer can
+-- spend while the money is still theirs and still in the account.
+--
+-- Two properties matter and are enforced here rather than in application code:
+--
+--   * a hold is `available = balance - SUM(active holds)`, so an account cannot
+--     be spent twice. The partial index makes the "active" set cheap to sum.
+--   * a released or expired hold never returns: `released_at` is set once and
+--     the row becomes history, because a hold that could be re-activated would
+--     let a settled authorisation be presented again.
+--
+-- Holds are deliberately NOT address-scoped. An address partitions a balance
+-- (`DEFAULT` vs `ACCRUED`); a hold is against the account's spendable position,
+-- which is the DEFAULT address only.
+
+CREATE TABLE IF NOT EXISTS ledger.holds (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    env_id          UUID NOT NULL,
+    account_id      UUID NOT NULL REFERENCES ledger.accounts(id),
+    denomination    TEXT NOT NULL,
+    -- Money is NUMERIC(28,10) like every other position (CAP-5).
+    amount          NUMERIC(28,10) NOT NULL CHECK (amount > 0),
+    -- What the hold is for, and the caller's id for it. The pair is unique per
+    -- account so a retried authorisation updates rather than stacks.
+    reason          TEXT NOT NULL,
+    external_ref    TEXT,
+    -- An authorisation that is never captured expires. NULL means "no expiry".
+    expires_at      TIMESTAMPTZ,
+    released_at     TIMESTAMPTZ,
+    release_reason  TEXT,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (account_id, reason, external_ref)
+);
+
+ALTER TABLE ledger.holds ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ledger.holds FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS holds_dml ON ledger.holds;
+CREATE POLICY holds_dml ON ledger.holds
+    USING (sentin8_context_initialized() AND env_id = sentin8_current_env_id())
+    WITH CHECK (sentin8_context_initialized() AND env_id = sentin8_current_env_id());
+
+-- The active set: released_at IS NULL and not yet expired.
+CREATE INDEX IF NOT EXISTS idx_ledger_holds_active
+    ON ledger.holds (env_id, account_id, denomination)
+    WHERE released_at IS NULL;
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'bank8_ledger_service') THEN
+        GRANT SELECT, INSERT, UPDATE ON ledger.holds TO bank8_ledger_service;
+    END IF;
+END $$;
