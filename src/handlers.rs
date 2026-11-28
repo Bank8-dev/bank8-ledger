@@ -62,6 +62,7 @@ pub mod journal;
 pub mod parameters_ext;
 pub mod plans;
 pub mod processing_groups;
+pub mod eod;
 pub mod schedule_tags;
 pub mod streams;
 

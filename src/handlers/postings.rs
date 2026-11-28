@@ -32,6 +32,12 @@ pub struct PostingInstruction {
     pub instruction_type: String,
     pub debit_account: Uuid,
     pub credit_account: Uuid,
+    /// Balance address for the debit leg (CAP-2).
+    #[serde(default = "default_address")]
+    pub debit_address: String,
+    /// Balance address for the credit leg (CAP-2).
+    #[serde(default = "default_address")]
+    pub credit_address: String,
     pub amount: String,
     #[serde(default = "default_denom")]
     pub denomination: String,
@@ -43,6 +49,10 @@ pub struct PostingInstruction {
 
 fn default_denom() -> String {
     "CAD".into()
+}
+
+fn default_address() -> String {
+    "DEFAULT".into()
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -323,6 +333,8 @@ pub async fn create_posting(
                     instruction_type: instr.instruction_type.clone(),
                     debit_account: instr.debit_account,
                     credit_account: instr.credit_account,
+                    debit_address: instr.debit_address.clone(),
+                    credit_address: instr.credit_address.clone(),
                     amount: instr.amount.clone(),
                     denomination: instr.denomination.clone(),
                     value_timestamp: instr.value_timestamp,
@@ -361,24 +373,29 @@ pub async fn create_posting(
 
         sqlx::query(
             r#"INSERT INTO posting_instructions
-                 (env_id, posting_id, instruction_type, debit_account, credit_account, amount, denomination, value_timestamp, status)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'accepted')"#,
+                 (env_id, posting_id, instruction_type, debit_account, credit_account,
+                  debit_address, credit_address, amount, denomination, value_timestamp, status)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'accepted')"#,
         )
         .bind(a.env_id()).bind(posting_id)
         .bind(&instr.instruction_type).bind(instr.debit_account).bind(instr.credit_account)
+        .bind(&instr.debit_address).bind(&instr.credit_address)
         .bind(amount).bind(&instr.denomination).bind(value_ts)
         .execute(&mut *tx).await.map_err(err_db)?;
 
-        // Update balances: debit decreases, credit increases (COMMITTED phase, DEFAULT address).
+        // Update balances: debit decreases, credit increases (COMMITTED phase).
+        // The ADDRESS comes from the instruction (CAP-2): `DEFAULT` is the live
+        // position, `ACCRUED` parks interest until application.
         sqlx::query(
             r#"INSERT INTO balances (env_id, account_id, denomination, address, phase, amount)
-               VALUES ($1, $2, $3, 'DEFAULT', 'COMMITTED', -($4))
+               VALUES ($1, $2, $3, $4, 'COMMITTED', -($5))
                ON CONFLICT (account_id, denomination, address, phase)
-               DO UPDATE SET amount = balances.amount - ($4), updated_at = now()"#,
+               DO UPDATE SET amount = balances.amount - ($5), updated_at = now()"#,
         )
         .bind(a.env_id())
         .bind(instr.debit_account)
         .bind(&instr.denomination)
+        .bind(&instr.debit_address)
         .bind(amount)
         .execute(&mut *tx)
         .await
@@ -386,13 +403,14 @@ pub async fn create_posting(
 
         sqlx::query(
             r#"INSERT INTO balances (env_id, account_id, denomination, address, phase, amount)
-               VALUES ($1, $2, $3, 'DEFAULT', 'COMMITTED', $4)
+               VALUES ($1, $2, $3, $4, 'COMMITTED', $5)
                ON CONFLICT (account_id, denomination, address, phase)
-               DO UPDATE SET amount = balances.amount + ($4), updated_at = now()"#,
+               DO UPDATE SET amount = balances.amount + ($5), updated_at = now()"#,
         )
         .bind(a.env_id())
         .bind(instr.credit_account)
         .bind(&instr.denomination)
+        .bind(&instr.credit_address)
         .bind(amount)
         .execute(&mut *tx)
         .await
@@ -1131,11 +1149,13 @@ async fn create_posting_inner(
         let amount: Decimal = instr.amount.parse().unwrap_or(Decimal::ZERO);
         sqlx::query(
             r#"INSERT INTO posting_instructions
-                 (env_id, posting_id, instruction_type, debit_account, credit_account, amount, denomination, value_timestamp, status)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8, now()), 'accepted')"#,
+                 (env_id, posting_id, instruction_type, debit_account, credit_account,
+                  debit_address, credit_address, amount, denomination, value_timestamp, status)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10, now()), 'accepted')"#,
         )
         .bind(env_id).bind(posting_id)
         .bind(&instr.instruction_type).bind(instr.debit_account).bind(instr.credit_account)
+        .bind(&instr.debit_address).bind(&instr.credit_address)
         .bind(amount).bind(&instr.denomination).bind(instr.value_timestamp)
         .execute(&mut *tx).await.map_err(err_db)?;
         let (debit_delta, credit_delta) = if debits_source(&instr.instruction_type) {
@@ -1145,26 +1165,28 @@ async fn create_posting_inner(
         };
         sqlx::query(
             r#"INSERT INTO balances (env_id, account_id, denomination, address, phase, amount)
-               VALUES ($1, $2, $3, 'DEFAULT', 'COMMITTED', $4)
+               VALUES ($1, $2, $3, $4, 'COMMITTED', $5)
                ON CONFLICT (account_id, denomination, address, phase)
-               DO UPDATE SET amount = balances.amount + ($4), updated_at = now()"#,
+               DO UPDATE SET amount = balances.amount + ($5), updated_at = now()"#,
         )
         .bind(env_id)
         .bind(instr.debit_account)
         .bind(&instr.denomination)
+        .bind(&instr.debit_address)
         .bind(debit_delta)
         .execute(&mut *tx)
         .await
         .map_err(err_db)?;
         sqlx::query(
             r#"INSERT INTO balances (env_id, account_id, denomination, address, phase, amount)
-               VALUES ($1, $2, $3, 'DEFAULT', 'COMMITTED', $4)
+               VALUES ($1, $2, $3, $4, 'COMMITTED', $5)
                ON CONFLICT (account_id, denomination, address, phase)
-               DO UPDATE SET amount = balances.amount + ($4), updated_at = now()"#,
+               DO UPDATE SET amount = balances.amount + ($5), updated_at = now()"#,
         )
         .bind(env_id)
         .bind(instr.credit_account)
         .bind(&instr.denomination)
+        .bind(&instr.credit_address)
         .bind(credit_delta)
         .execute(&mut *tx)
         .await
@@ -1231,6 +1253,8 @@ mod tests {
             instruction_type: instruction_type.into(),
             debit_account: uuid::Uuid::new_v4(),
             credit_account: uuid::Uuid::new_v4(),
+            debit_address: "DEFAULT".into(),
+            credit_address: "DEFAULT".into(),
             amount: amount.into(),
             denomination: denomination.into(),
             value_timestamp: None,

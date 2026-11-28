@@ -95,6 +95,13 @@ pub struct PostingInstructionV2 {
     pub instruction_type: String, // 9 types
     pub debit_account: Uuid,
     pub credit_account: Uuid,
+    /// Balance address the debit leg lands on (CAP-2). `DEFAULT` is the
+    /// live position; `ACCRUED` parks interest before application.
+    #[serde(default = "default_address")]
+    pub debit_address: String,
+    /// Balance address the credit leg lands on.
+    #[serde(default = "default_address")]
+    pub credit_address: String,
     pub amount: String,
     #[serde(default = "default_denom")]
     pub denomination: String,
@@ -106,6 +113,10 @@ pub struct PostingInstructionV2 {
     pub client_transaction_id: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
+}
+
+fn default_address() -> String {
+    "DEFAULT".into()
 }
 
 #[derive(ToSchema, Debug, Deserialize)]

@@ -7,7 +7,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.1.0"
+    "version": "1.0.0"
   },
   "paths": {
     "/v1/account-migrations": {
@@ -543,6 +543,91 @@
         "security": [
           {
             "bank8:ledger:balances:read": []
+          }
+        ]
+      }
+    },
+    "/v1/accounts/{id}/balances/history": {
+      "get": {
+        "tags": [
+          "ledger"
+        ],
+        "summary": "`GET /v1/accounts/{id}/balances/history` - an account's position over time.",
+        "description": "This is the query that makes statements and audits possible: the current\nbalance answers \"now\", only the snapshots answer \"then\".",
+        "operationId": "account_balance_history",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Account ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "business_date",
+            "in": "query",
+            "description": "Exact date",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Inclusive lower bound",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Inclusive upper bound",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Max rows (default 500, max 5000)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Balance history",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BalanceSnapshotResponse"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing bank8:ledger:accounts:read scope"
+          }
+        },
+        "security": [
+          {
+            "bank8:ledger:accounts:read": []
           }
         ]
       }
@@ -2564,6 +2649,38 @@
         ]
       }
     },
+    "/v1/business-date": {
+      "get": {
+        "tags": [
+          "ledger"
+        ],
+        "summary": "`GET /v1/business-date` - the date the bank is currently booked to.",
+        "operationId": "get_business_date",
+        "responses": {
+          "200": {
+            "description": "Current business date",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessDateResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing bank8:ledger:accounts:read scope"
+          },
+          "404": {
+            "description": "No business date set for this environment"
+          }
+        },
+        "security": [
+          {
+            "bank8:ledger:accounts:read": []
+          }
+        ]
+      }
+    },
     "/v1/calendar/bookkeeping-date/{date}": {
       "get": {
         "tags": [
@@ -3302,6 +3419,49 @@
         "security": [
           {
             "bank8:ledger:dlq:republish": []
+          }
+        ]
+      }
+    },
+    "/v1/eod/close": {
+      "post": {
+        "tags": [
+          "ledger"
+        ],
+        "summary": "`POST /v1/eod/close` - snapshot every position and advance the business date.",
+        "description": "Idempotent: closing the same date twice writes no new snapshots. The cursor\nonly advances when this call is the one that closed the current date, so a\nreplay can never skip a day.",
+        "operationId": "close_business_date",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloseBusinessDateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Close result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EodCloseResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing bank8:ledger:schedules:write scope"
+          },
+          "409": {
+            "description": "The requested date is not the current business date"
+          }
+        },
+        "security": [
+          {
+            "bank8:ledger:schedules:write": []
           }
         ]
       }
@@ -5756,7 +5916,7 @@
       },
       "AdminReconcileSummary": {
         "type": "object",
-        "description": "Reconciliation totals for the admin postings view (OAPEC-9 typed body).",
+        "description": "Reconciliation totals for the admin postings view (typed body).",
         "required": [
           "total_batches",
           "accepted",
@@ -6072,6 +6232,43 @@
           }
         }
       },
+      "BalanceHistoryQuery": {
+        "type": "object",
+        "properties": {
+          "business_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "Return snapshots for this business date only."
+          },
+          "from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "Inclusive lower bound on the business date."
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Cap the number of rows returned. Defaults to 500, max 5000."
+          },
+          "to": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "Inclusive upper bound on the business date."
+          }
+        }
+      },
       "BalanceResponse": {
         "type": "object",
         "required": [
@@ -6123,6 +6320,41 @@
               "null"
             ],
             "format": "date-time"
+          }
+        }
+      },
+      "BalanceSnapshotResponse": {
+        "type": "object",
+        "description": "One account's position as it stood at a business date.",
+        "required": [
+          "account_id",
+          "denomination",
+          "address",
+          "phase",
+          "business_date",
+          "amount"
+        ],
+        "properties": {
+          "account_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "address": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "string",
+            "description": "Money is a string on the wire so no client parses it into a float."
+          },
+          "business_date": {
+            "type": "string",
+            "format": "date"
+          },
+          "denomination": {
+            "type": "string"
+          },
+          "phase": {
+            "type": "string"
           }
         }
       },
@@ -6242,6 +6474,32 @@
           },
           "status": {
             "type": "string"
+          }
+        }
+      },
+      "BusinessDateResponse": {
+        "type": "object",
+        "required": [
+          "business_date"
+        ],
+        "properties": {
+          "advanced_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "advanced_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "business_date": {
+            "type": "string",
+            "format": "date"
           }
         }
       },
@@ -6368,6 +6626,31 @@
           "line",
           "pie"
         ]
+      },
+      "CloseBusinessDateRequest": {
+        "type": "object",
+        "properties": {
+          "advance": {
+            "type": "boolean",
+            "description": "Advance the business date cursor. Defaults to true; set false to take a\nsnapshot without moving the bank's bookkeeping date (useful for a\nre-run or a what-if close)."
+          },
+          "business_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "Close this date. Defaults to the current business date."
+          },
+          "processing_group_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Optional processing group whose close this is."
+          }
+        }
       },
       "ContainerDirection": {
         "type": "string",
@@ -6864,7 +7147,7 @@
       },
       "DlqRepublishAck": {
         "type": "object",
-        "description": "`POST /v1/dlq/{id}/republish` - republish a DLQ entry (local posting or Cron schedule).\nRepublish acknowledgement for one DLQ entry (OAPEC-9 typed body).",
+        "description": "`POST /v1/dlq/{id}/republish` - republish a DLQ entry (local posting or Cron schedule).\nRepublish acknowledgement for one DLQ entry (typed body).",
         "required": [
           "republished",
           "source"
@@ -6909,6 +7192,45 @@
           "retry_count": {
             "type": "integer",
             "format": "int32"
+          }
+        }
+      },
+      "EodCloseResponse": {
+        "type": "object",
+        "description": "The result of an end-of-day close.",
+        "required": [
+          "business_date",
+          "next_business_date",
+          "snapshots_written",
+          "already_snapshotted",
+          "advanced"
+        ],
+        "properties": {
+          "advanced": {
+            "type": "boolean",
+            "description": "True when this call advanced the cursor; false when it was a replay."
+          },
+          "already_snapshotted": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Rows that already existed for this date (a re-run).",
+            "minimum": 0
+          },
+          "business_date": {
+            "type": "string",
+            "format": "date",
+            "description": "The business date that was closed."
+          },
+          "next_business_date": {
+            "type": "string",
+            "format": "date",
+            "description": "The date the bank is now booked to."
+          },
+          "snapshots_written": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many position rows were snapshotted.",
+            "minimum": 0
           }
         }
       },
@@ -8029,9 +8351,17 @@
             "type": "string",
             "format": "uuid"
           },
+          "credit_address": {
+            "type": "string",
+            "description": "Balance address for the credit leg (CAP-2)."
+          },
           "debit_account": {
             "type": "string",
             "format": "uuid"
+          },
+          "debit_address": {
+            "type": "string",
+            "description": "Balance address for the debit leg (CAP-2)."
           },
           "denomination": {
             "type": "string"

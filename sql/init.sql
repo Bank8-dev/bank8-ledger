@@ -22,8 +22,23 @@ CREATE TABLE IF NOT EXISTS ledger.accounts (
     account_type    TEXT NOT NULL CHECK (account_type IN ('customer', 'internal')),
     product_type    TEXT,
     nickname        TEXT,
-    status          TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'closed', 'frozen')),
+    -- Generated per product and unique within the environment (CAP-4).
+    -- Required by loan agreements, statements and every ISO 20022 message,
+    -- so it is a real column rather than a presentation-layer convention.
+    account_number  TEXT,
+    status          TEXT NOT NULL DEFAULT 'active'
+        CHECK (status IN ('active', 'closed', 'frozen', 'pending', 'opening', 'closing', 'cancelled')),
     denomination    TEXT NOT NULL DEFAULT 'CAD',
+    -- The currencies this account may hold (CAP-4). The primary
+    -- `denomination` is always a member.
+    permitted_denominations TEXT[] NOT NULL DEFAULT '{}',
+    -- Joint-account holders (CAP-4). The owning `customer_id` is the
+    -- primary party; stakeholders are additional parties with access.
+    stakeholder_ids UUID[] NOT NULL DEFAULT '{}',
+    -- A/P/L side of the account: ASSET grows with a credit, LIABILITY with
+    -- a debit. Drives the sign of derived figures (outstanding debt).
+    tside           TEXT NOT NULL DEFAULT 'LIABILITY'
+        CHECK (tside IN ('ASSET', 'LIABILITY', 'UNKNOWN')),
     opened_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     closed_at       TIMESTAMPTZ,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -32,8 +47,39 @@ CREATE TABLE IF NOT EXISTS ledger.accounts (
     deleted_at      TIMESTAMPTZ
 );
 
+-- CAP-4 additive columns: `CREATE TABLE IF NOT EXISTS` above is a no-op on a
+-- database that already carries `ledger.accounts`, so every new column is
+-- also declared idempotently here. These statements are safe on a fresh
+-- schema (the columns already exist) and bring an existing one up to date.
+ALTER TABLE ledger.accounts ADD COLUMN IF NOT EXISTS account_number TEXT;
+ALTER TABLE ledger.accounts ADD COLUMN IF NOT EXISTS permitted_denominations TEXT[] NOT NULL DEFAULT '{}';
+ALTER TABLE ledger.accounts ADD COLUMN IF NOT EXISTS stakeholder_ids UUID[] NOT NULL DEFAULT '{}';
+ALTER TABLE ledger.accounts ADD COLUMN IF NOT EXISTS tside TEXT NOT NULL DEFAULT 'LIABILITY';
+-- Widen the status vocabulary to the lifecycle the design documents
+-- (PENDING/OPENING/CLOSING/CANCELLED were previously rejected).
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_constraint
+         WHERE conname = 'accounts_status_check'
+           AND conrelid = 'ledger.accounts'::regclass
+    ) THEN
+        ALTER TABLE ledger.accounts DROP CONSTRAINT accounts_status_check;
+    END IF;
+    ALTER TABLE ledger.accounts
+        ADD CONSTRAINT accounts_status_check
+        CHECK (status IN ('active', 'closed', 'frozen', 'pending', 'opening', 'closing', 'cancelled'));
+EXCEPTION WHEN duplicate_object THEN
+    NULL;
+END $$;
+
 CREATE INDEX IF NOT EXISTS idx_ledger_accounts_env ON ledger.accounts (env_id);
 CREATE INDEX IF NOT EXISTS idx_ledger_accounts_customer ON ledger.accounts (customer_id) WHERE deleted_at IS NULL;
+
+-- Account numbers are unique per environment when assigned (internal
+-- plumbing accounts may legitimately have none).
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_accounts_number
+    ON ledger.accounts (env_id, account_number) WHERE account_number IS NOT NULL;
 
 -- Bank8:Ledger products table
 CREATE TABLE IF NOT EXISTS ledger.products (
@@ -82,7 +128,13 @@ CREATE TABLE IF NOT EXISTS ledger.posting_instructions (
     instruction_type TEXT NOT NULL,
     debit_account   UUID NOT NULL,
     credit_account  UUID NOT NULL,
-    amount          DECIMAL(20,2) NOT NULL,
+    -- CAP-2: the balance address each leg lands on. `DEFAULT` is the live
+    -- position; `ACCRUED` is where interest is parked before it is applied.
+    -- Without this an accrual had nowhere to go and was silently dropped.
+    debit_address   TEXT NOT NULL DEFAULT 'DEFAULT',
+    credit_address  TEXT NOT NULL DEFAULT 'DEFAULT',
+    -- CAP-5: 28,10 like transactions - 20,2 lost interest cents.
+    amount          NUMERIC(28,10) NOT NULL,
     denomination    TEXT NOT NULL DEFAULT 'CAD',
     value_timestamp TIMESTAMPTZ NOT NULL DEFAULT now(),
     status          TEXT NOT NULL DEFAULT 'pending',
@@ -99,13 +151,44 @@ CREATE TABLE IF NOT EXISTS ledger.balances (
     denomination    TEXT NOT NULL DEFAULT 'CAD',
     address         TEXT NOT NULL DEFAULT 'DEFAULT',
     phase           TEXT NOT NULL DEFAULT 'COMMITTED',
-    amount          DECIMAL(20,2) NOT NULL DEFAULT 0,
+    -- CAP-5: one money scale across the vertical.
+    amount          NUMERIC(28,10) NOT NULL DEFAULT 0,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (account_id, denomination, address, phase)
 );
 
 CREATE INDEX IF NOT EXISTS idx_ledger_balances_account ON ledger.balances (account_id);
+
+-- CAP-2 / CAP-5 additive changes. `CREATE TABLE IF NOT EXISTS` is a no-op on
+-- an existing database, so the new columns are declared idempotently and the
+-- money columns widened to the vertical's single scale (28,10).
+ALTER TABLE ledger.posting_instructions
+    ADD COLUMN IF NOT EXISTS debit_address  TEXT NOT NULL DEFAULT 'DEFAULT';
+ALTER TABLE ledger.posting_instructions
+    ADD COLUMN IF NOT EXISTS credit_address TEXT NOT NULL DEFAULT 'DEFAULT';
+ALTER TABLE ledger.posting_instructions
+    ALTER COLUMN amount TYPE NUMERIC(28,10);
+ALTER TABLE ledger.balances
+    ALTER COLUMN amount TYPE NUMERIC(28,10);
+
+-- CAP-2: per-account accrued interest, keyed per calendar day so a Cron
+-- retry can never double-accrue. The application run consumes the unapplied
+-- rows and clears them through a real ACCRUED -> DEFAULT posting.
+CREATE TABLE IF NOT EXISTS ledger.accruals (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    env_id          UUID NOT NULL,
+    account_id      UUID NOT NULL REFERENCES ledger.accounts(id),
+    accrual_date    DATE NOT NULL,
+    amount          NUMERIC(28,10) NOT NULL DEFAULT 0,
+    denomination    TEXT NOT NULL DEFAULT 'CAD',
+    applied         BOOLEAN NOT NULL DEFAULT false,
+    applied_at      TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (account_id, accrual_date)
+);
+CREATE INDEX IF NOT EXISTS idx_ledger_accruals_unapplied
+    ON ledger.accruals (env_id, account_id) WHERE applied = false;
 
 -- Bank8:Ledger schedules table
 CREATE TABLE IF NOT EXISTS ledger.schedules (
@@ -845,6 +928,14 @@ DROP POLICY IF EXISTS balances_select ON ledger.balances;
 CREATE POLICY balances_select ON ledger.balances FOR SELECT
     USING (sentin8_context_initialized() AND env_id = sentin8_current_env_id());
 
+-- CAP-2: accrued interest is env-scoped like every other ledger row.
+ALTER TABLE ledger.accruals ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ledger.accruals FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS accruals_dml ON ledger.accruals;
+CREATE POLICY accruals_dml ON ledger.accruals
+    USING (sentin8_context_initialized() AND env_id = sentin8_current_env_id())
+    WITH CHECK (sentin8_context_initialized() AND env_id = sentin8_current_env_id());
+
 ALTER TABLE ledger.schedules ENABLE ROW LEVEL SECURITY;
 ALTER TABLE ledger.schedules FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS schedules_select ON ledger.schedules;
@@ -1113,5 +1204,95 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'bank8_ledger_service') THEN
         GRANT USAGE ON SCHEMA ledger TO bank8_ledger_service;
         GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA ledger TO bank8_ledger_service;
+    END IF;
+END $$;
+
+-- ── LEDG-1: end-of-day balance history ────────────────────────────────────
+--
+-- `balances` holds only the CURRENT position. Statements, interest
+-- calculations, and any "what was my balance on the 3rd?" question need the
+-- position as it stood at a business date, which cannot be reconstructed from
+-- a mutable row. This table is that history.
+--
+-- Invariants:
+--   * one snapshot per (account, denomination, address, phase, business_date)
+--     so re-running the close for a date converges instead of duplicating;
+--   * snapshots are append-only - a closed business date is history, and an
+--     UPDATE would silently rewrite a statement a customer already received;
+--   * the row is written by the EOD close, never by the posting path (no
+--     latency added to the money path).
+
+CREATE TABLE IF NOT EXISTS ledger.balance_snapshots (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    env_id          UUID NOT NULL,
+    account_id      UUID NOT NULL,
+    denomination    TEXT NOT NULL,
+    address         TEXT NOT NULL DEFAULT 'DEFAULT',
+    phase           TEXT NOT NULL DEFAULT 'COMMITTED',
+    business_date   DATE NOT NULL,
+    -- The same NUMERIC(28,10) scale as `balances` (CAP-5).
+    amount          NUMERIC(28,10) NOT NULL,
+    -- Which close produced this row, for audit and for targeted re-runs.
+    processing_group_id UUID,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (account_id, denomination, address, phase, business_date)
+);
+
+CREATE INDEX IF NOT EXISTS idx_ledger_snapshots_env_date
+    ON ledger.balance_snapshots (env_id, business_date DESC);
+CREATE INDEX IF NOT EXISTS idx_ledger_snapshots_account
+    ON ledger.balance_snapshots (env_id, account_id, business_date DESC);
+
+ALTER TABLE ledger.balance_snapshots ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ledger.balance_snapshots FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS balance_snapshots_select ON ledger.balance_snapshots;
+CREATE POLICY balance_snapshots_select ON ledger.balance_snapshots FOR SELECT
+    USING (sentin8_context_initialized() AND env_id = sentin8_current_env_id());
+DROP POLICY IF EXISTS balance_snapshots_insert ON ledger.balance_snapshots;
+CREATE POLICY balance_snapshots_insert ON ledger.balance_snapshots FOR INSERT
+    WITH CHECK (sentin8_context_initialized() AND env_id = sentin8_current_env_id());
+
+-- Snapshots are immutable once written: no UPDATE/DELETE policy is granted, so
+-- FORCE RLS refuses both. History cannot be rewritten by the service role.
+DROP POLICY IF EXISTS balance_snapshots_immutable ON ledger.balance_snapshots;
+CREATE POLICY balance_snapshots_immutable ON ledger.balance_snapshots FOR UPDATE
+    USING (false) WITH CHECK (false);
+DROP POLICY IF EXISTS balance_snapshots_no_delete ON ledger.balance_snapshots;
+CREATE POLICY balance_snapshots_no_delete ON ledger.balance_snapshots FOR DELETE
+    USING (false);
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'bank8_ledger_service') THEN
+        GRANT SELECT, INSERT ON ledger.balance_snapshots TO bank8_ledger_service;
+    END IF;
+END $$;
+
+-- ── LEDG-1: the business date ─────────────────────────────────────────────
+--
+-- One row per environment: the date the bank is currently booked to. Backdated
+-- postings are refused against it, and the EOD close advances it. Kept
+-- separate from `balance_snapshots` because it is a single mutable cursor.
+CREATE TABLE IF NOT EXISTS ledger.business_dates (
+    env_id          UUID PRIMARY KEY,
+    business_date   DATE NOT NULL,
+    -- The processing group that last advanced it (NULL before the first close).
+    advanced_by     UUID,
+    advanced_at     TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+ALTER TABLE ledger.business_dates ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ledger.business_dates FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS business_dates_dml ON ledger.business_dates;
+CREATE POLICY business_dates_dml ON ledger.business_dates
+    USING (sentin8_context_initialized() AND env_id = sentin8_current_env_id())
+    WITH CHECK (sentin8_context_initialized() AND env_id = sentin8_current_env_id());
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'bank8_ledger_service') THEN
+        GRANT SELECT, INSERT, UPDATE ON ledger.business_dates TO bank8_ledger_service;
     END IF;
 END $$;

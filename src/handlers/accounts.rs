@@ -37,17 +37,42 @@ async fn resolve_caller_customer_id(
     conn: &mut sqlx::PgConnection,
     auth: &auth::AuthContext,
 ) -> Option<Uuid> {
+    // Instrumented deliberately: a holder whose accounts list comes back
+    // empty has exactly three possible causes (not a holder, no user claim,
+    // no customer row), and without this line the ledger reports the same
+    // empty list for all three - which is how a token missing its user
+    // claim looks identical to a genuinely empty account. INFO (not debug):
+    // the fleet runs at info, and this exists to diagnose production-shaped
+    // failures.
+    tracing::info!(
+        is_holder = auth.is_holder(),
+        user_claim = ?auth.claims.sentin8_auth_user_uuid(),
+        "ledger: resolving caller customer"
+    );
     if !auth.is_holder() {
         return None;
     }
     let user_id = auth.claims.sentin8_auth_user_uuid()?;
 
-    sqlx::query_scalar("SELECT id FROM customers WHERE sentin8_auth_user_id = $1 LIMIT 1")
-        .bind(user_id)
-        .fetch_optional(conn)
-        .await
-        .ok()
-        .flatten()
+    let row = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM customers WHERE sentin8_auth_user_id = $1 LIMIT 1",
+    )
+    .bind(user_id)
+    .fetch_optional(conn)
+    .await;
+    match row {
+        Ok(found) => {
+            tracing::info!(
+                found = ?found,
+                "ledger: caller customer resolved"
+            );
+            found
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "ledger: caller customer lookup failed");
+            None
+        }
+    }
 }
 
 // ── v1 Account (legacy, kept for backwards compat) ──────────────────────
@@ -91,6 +116,38 @@ fn default_denom() -> String {
 pub struct UpdateAccountRequest {
     pub status: Option<String>,
     pub nickname: Option<String>,
+}
+
+/// Allocate the next account number for the environment.
+///
+/// Numbers are zero-padded and monotonic per environment. The advisory lock
+/// makes the read-max-then-insert safe under concurrent creation, and the
+/// partial unique index on `(env_id, account_number)` is the final guard.
+async fn next_account_number(
+    conn: &mut sqlx::PgConnection,
+    env_id: Uuid,
+) -> Result<String, (StatusCode, String)> {
+    // Serialize number allocation for this environment only.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(format!("ledger_account_number:{env_id}"))
+        .execute(&mut *conn)
+        .await
+        .map_err(err_db)?;
+
+    let max_number: Option<String> = sqlx::query_scalar(
+        "SELECT max(account_number) FROM accounts
+          WHERE env_id = $1 AND account_number IS NOT NULL AND deleted_at IS NULL",
+    )
+    .bind(env_id)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(err_db)?;
+
+    let next: u64 = max_number
+        .and_then(|n| n.parse::<u64>().ok())
+        .unwrap_or(0)
+        + 1;
+    Ok(format!("{next:010}"))
 }
 
 /// `POST /v1/accounts` - create account (v1 legacy).
@@ -236,9 +293,28 @@ pub async fn create_account(
         }
     }
 
+    // CAP-4: customer accounts get a human-facing account number, generated
+    // per environment and unique within it. Internal counterparty plumbing
+    // accounts are machine-facing and keep theirs NULL.
+    let account_number: Option<String> = if req.account_type == "customer" {
+        Some(next_account_number(&mut conn, env_id).await?)
+    } else {
+        None
+    };
+    // The account's side: a customer asset product (loan, credit line) grows
+    // with a credit; deposits and internal plumbing are liabilities.
+    let tside = match req.product_type.as_deref() {
+        Some("loan") | Some("mortgage") | Some("credit_card") | Some("line_of_credit")
+        | Some("bnpl") | Some("home_loan_redraw") => "ASSET",
+        _ => "LIABILITY",
+    };
+    let permitted_denominations: Vec<String> = vec![req.denomination.clone()];
+
     let row = sqlx::query(
-        r#"INSERT INTO accounts (env_id, customer_id, product_id, account_type, product_type, nickname, denomination, status)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        r#"INSERT INTO accounts
+             (env_id, customer_id, product_id, account_type, product_type, nickname,
+              denomination, status, account_number, permitted_denominations, tside)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
            RETURNING id, env_id, customer_id, product_id, account_type, product_type,
                      nickname, status, denomination, opened_at, closed_at, created_at,
                      NULL::numeric AS current_balance"#,
@@ -246,6 +322,9 @@ pub async fn create_account(
     .bind(env_id).bind(effective_customer_id).bind(req.product_id)
     .bind(&req.account_type).bind(req.product_type.as_deref()).bind(req.nickname.as_deref())
     .bind(&req.denomination).bind(status)
+    .bind(account_number.as_deref())
+    .bind(&permitted_denominations)
+    .bind(tside)
     .fetch_one(&mut *conn).await.map_err(err_db)?;
     let account = row_to_account(&row);
     // Story - emit account.created event to outbox.
@@ -361,6 +440,15 @@ pub async fn list_accounts(
         }
     }
     let effective_env = staff_env_override.unwrap_or_else(|| a.env_id());
+    // The accounts query filters on THIS env, while the caller-customer
+    // lookup does not. If they disagree the list is empty with no error,
+    // which is indistinguishable from "you have no accounts" - so name both.
+    tracing::info!(
+        effective_env = %effective_env,
+        token_env = %a.env_id(),
+        staff_override = staff_env_override.is_some(),
+        "ledger: list_accounts env resolution"
+    );
     // Org-validated cross-env read → staff-override stamp (the RLS
     // policy admits stamped requests for this env only).
     if staff_env_override.is_some() {
@@ -421,6 +509,15 @@ pub async fn list_accounts(
     .fetch_all(&mut *conn)
     .await
     .map_err(err_db)?;
+    tracing::info!(
+        rows = rows.len(),
+        ?effective_customer_id,
+        ?effective_account_type,
+        request_customer_id = ?q.customer_id,
+        request_product_id = ?q.product_id,
+        request_status = ?q.status,
+        "ledger: list_accounts result"
+    );
     // §10.2 - resilient env-init seeding. The event-driven env-init
     // (seed_accounts via the Bus consumer) is the primary trigger, but the
     // SSE message can be lost on a mid-batch reconnect, leaving an enabled

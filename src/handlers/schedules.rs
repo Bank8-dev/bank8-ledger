@@ -938,58 +938,101 @@ async fn run_scheduled_work(
                 )
                 .map_err(|e| e.to_string())?;
                 if applied != Decimal::ZERO {
-                    generated.push(crate::types::PostingInstructionV2 {
-                        instruction_type: "INTEREST_APPLICATION".into(),
-                        debit_account: acc_id,
-                        credit_account: acc_id,
-                        amount: applied.to_string(),
-                        denomination: denom.clone(),
-                        value_timestamp: None,
-                        booking_timestamp: None,
-                        client_transaction_id: None,
-                        description: Some("scheduled interest application".into()),
-                    });
-                    results.push(
-                        serde_json::json!({ "account_id": acc_id, "applied": applied.to_string() }),
-                    );
+                    // The counterparty is a REAL account: crediting the
+                    // customer from itself would net to zero and pay nothing.
+                    let income = resolve_counterparty(
+                        &state.pool,
+                        env_id,
+                        CounterpartyKind::InterestPaid,
+                        &ctx.product_parameters,
+                        &denom,
+                    )
+                    .await;
+                    match income {
+                        Some(income_account) if income_account != acc_id => {
+                            generated.push(crate::types::PostingInstructionV2 {
+                                instruction_type: "INTEREST_APPLICATION".into(),
+                                debit_account: income_account,
+                                credit_account: acc_id,
+                                debit_address: "DEFAULT".into(),
+                                credit_address: "DEFAULT".into(),
+                                amount: applied.to_string(),
+                                denomination: denom.clone(),
+                                value_timestamp: None,
+                                booking_timestamp: None,
+                                client_transaction_id: None,
+                                description: Some("scheduled interest application".into()),
+                            });
+                            results.push(serde_json::json!({
+                                "account_id": acc_id,
+                                "applied": applied.to_string(),
+                                "counterparty_account_id": income_account,
+                            }));
+                        }
+                        _ => {
+                            // Fail closed with a visible reason rather than
+                            // booking a posting that moves nothing.
+                            results.push(serde_json::json!({
+                                "account_id": acc_id,
+                                "applied": applied.to_string(),
+                                "posted": false,
+                                "reason": "no interest counterparty account (seed the ledger or configure interest_paid_account)",
+                            }));
+                        }
+                    }
                 }
             }
             "fee_application" | "maintenance_fee" | "maintenance_fees" => {
                 let fee =
                     crate::modules::on_schedule_maintenance_fee(&ctx).map_err(|e| e.to_string())?;
-                if fee != Decimal::ZERO {
-                    generated.push(fee_instruction(
-                        acc_id,
-                        &denom,
-                        fee,
-                        "scheduled maintenance fee",
-                    ));
-                    results.push(serde_json::json!({ "account_id": acc_id, "fee": fee.to_string(), "kind": "maintenance" }));
-                }
+                push_fee(
+                    &mut generated,
+                    &mut results,
+                    &state.pool,
+                    env_id,
+                    acc_id,
+                    CounterpartyKind::MaintenanceFeeIncome,
+                    &ctx.product_parameters,
+                    &denom,
+                    fee,
+                    "scheduled maintenance fee",
+                    "maintenance",
+                )
+                .await;
                 let inactivity =
                     crate::modules::on_schedule_inactivity_fee(&ctx, last_activity_days)
                         .map_err(|e| e.to_string())?;
-                if inactivity != Decimal::ZERO {
-                    generated.push(fee_instruction(
-                        acc_id,
-                        &denom,
-                        inactivity,
-                        "scheduled inactivity fee",
-                    ));
-                    results.push(serde_json::json!({ "account_id": acc_id, "fee": inactivity.to_string(), "kind": "inactivity" }));
-                }
+                push_fee(
+                    &mut generated,
+                    &mut results,
+                    &state.pool,
+                    env_id,
+                    acc_id,
+                    CounterpartyKind::InactivityFeeIncome,
+                    &ctx.product_parameters,
+                    &denom,
+                    inactivity,
+                    "scheduled inactivity fee",
+                    "inactivity",
+                )
+                .await;
                 let min_fee =
                     crate::modules::on_schedule_minimum_balance_fee(&ctx, current_balance)
                         .map_err(|e| e.to_string())?;
-                if min_fee != Decimal::ZERO {
-                    generated.push(fee_instruction(
-                        acc_id,
-                        &denom,
-                        min_fee,
-                        "scheduled minimum balance fee",
-                    ));
-                    results.push(serde_json::json!({ "account_id": acc_id, "fee": min_fee.to_string(), "kind": "minimum_balance" }));
-                }
+                push_fee(
+                    &mut generated,
+                    &mut results,
+                    &state.pool,
+                    env_id,
+                    acc_id,
+                    CounterpartyKind::MinimumBalanceFeeIncome,
+                    &ctx.product_parameters,
+                    &denom,
+                    min_fee,
+                    "scheduled minimum balance fee",
+                    "minimum_balance",
+                )
+                .await;
             }
             "dormancy" => {
                 let dormant = crate::modules::on_schedule_dormancy(&ctx, last_activity_days)
@@ -1051,38 +1094,62 @@ async fn run_scheduled_work(
         let posting_id: Uuid = prow.get("id");
         for instr in &generated {
             let amount: Decimal = instr.amount.parse().unwrap_or(Decimal::ZERO);
+            // A self-referencing leg nets to zero and charges nothing - refuse
+            // it rather than committing a posting that moves no money.
+            if amount <= Decimal::ZERO || instr.debit_account == instr.credit_account {
+                tracing::error!(
+                    posting_id = %posting_id,
+                    instruction_type = %instr.instruction_type,
+                    debit = %instr.debit_account,
+                    credit = %instr.credit_account,
+                    amount = %amount,
+                    "refusing degenerate scheduled instruction (self-referencing or non-positive)"
+                );
+                tx.rollback()
+                    .await
+                    .map_err(|e| format!("rollback degenerate batch: {e}"))?;
+                return Err(format!(
+                    "scheduled batch refused: instruction {} is self-referencing or non-positive",
+                    instr.instruction_type
+                ));
+            }
             sqlx::query(
                 r#"INSERT INTO posting_instructions
-                     (env_id, posting_id, instruction_type, debit_account, credit_account, amount, denomination, value_timestamp, status)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, now(), 'accepted')"#,
+                     (env_id, posting_id, instruction_type, debit_account, credit_account,
+                      debit_address, credit_address, amount, denomination, value_timestamp, status)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now(), 'accepted')"#,
             )
             .bind(env_id).bind(posting_id)
             .bind(&instr.instruction_type).bind(instr.debit_account).bind(instr.credit_account)
+            .bind(&instr.debit_address).bind(&instr.credit_address)
             .bind(amount).bind(&instr.denomination)
             .execute(&mut *tx).await.map_err(|e| format!("insert instruction: {e}"))?;
             // Debit decreases (fees charge the account), credit increases.
+            // The ADDRESS comes from the instruction (CAP-2).
             sqlx::query(
                 r#"INSERT INTO balances (env_id, account_id, denomination, address, phase, amount)
-                   VALUES ($1, $2, $3, 'DEFAULT', 'COMMITTED', -($4))
+                   VALUES ($1, $2, $3, $4, 'COMMITTED', -($5))
                    ON CONFLICT (account_id, denomination, address, phase)
-                   DO UPDATE SET amount = balances.amount - ($4), updated_at = now()"#,
+                   DO UPDATE SET amount = balances.amount - ($5), updated_at = now()"#,
             )
             .bind(env_id)
             .bind(instr.debit_account)
             .bind(&instr.denomination)
+            .bind(&instr.debit_address)
             .bind(amount)
             .execute(&mut *tx)
             .await
             .map_err(|e| format!("update debit balance: {e}"))?;
             sqlx::query(
                 r#"INSERT INTO balances (env_id, account_id, denomination, address, phase, amount)
-                   VALUES ($1, $2, $3, 'DEFAULT', 'COMMITTED', $4)
+                   VALUES ($1, $2, $3, $4, 'COMMITTED', $5)
                    ON CONFLICT (account_id, denomination, address, phase)
-                   DO UPDATE SET amount = balances.amount + ($4), updated_at = now()"#,
+                   DO UPDATE SET amount = balances.amount + ($5), updated_at = now()"#,
             )
             .bind(env_id)
             .bind(instr.credit_account)
             .bind(&instr.denomination)
+            .bind(&instr.credit_address)
             .bind(amount)
             .execute(&mut *tx)
             .await
@@ -1128,8 +1195,15 @@ fn ledger_schedule_key(schedule_type: &str, account_id: Option<Uuid>) -> String 
 }
 
 /// Fee posting instruction - debit the customer account (the fee is charged).
+/// Build a fee movement: charge the customer and credit a REAL income
+/// counterparty.
+///
+/// The counterparty is a parameter, never the customer: a posting whose two
+/// legs are the same account nets to zero, which is how scheduled fees
+/// previously "charged" nothing at all.
 fn fee_instruction(
     account_id: Uuid,
+    counterparty_account_id: Uuid,
     denom: &str,
     fee: Decimal,
     description: &str,
@@ -1137,7 +1211,9 @@ fn fee_instruction(
     crate::types::PostingInstructionV2 {
         instruction_type: "FEE_APPLICATION".into(),
         debit_account: account_id,
-        credit_account: account_id,
+        credit_account: counterparty_account_id,
+        debit_address: "DEFAULT".into(),
+        credit_address: "DEFAULT".into(),
         amount: fee.to_string(),
         denomination: denom.to_string(),
         value_timestamp: None,
@@ -1145,6 +1221,143 @@ fn fee_instruction(
         client_transaction_id: None,
         description: Some(description.into()),
     }
+}
+
+/// Resolve a fee's counterparty and generate the movement, or record why it
+/// could not be booked. Returns `true` when an instruction was generated.
+async fn push_fee(
+    generated: &mut Vec<crate::types::PostingInstructionV2>,
+    results: &mut Vec<serde_json::Value>,
+    pool: &sqlx::PgPool,
+    env_id: Uuid,
+    acc_id: Uuid,
+    kind: CounterpartyKind,
+    params: &serde_json::Value,
+    denom: &str,
+    fee: Decimal,
+    description: &str,
+    result_kind: &str,
+) {
+    if fee == Decimal::ZERO {
+        return;
+    }
+    let counterparty = resolve_counterparty(pool, env_id, kind, params, denom).await;
+    match counterparty {
+        Some(counterparty) if counterparty != acc_id => {
+            generated.push(fee_instruction(acc_id, counterparty, denom, fee, description));
+            results.push(serde_json::json!({
+                "account_id": acc_id,
+                "fee": fee.to_string(),
+                "kind": result_kind,
+                "counterparty_account_id": counterparty,
+            }));
+        }
+        _ => {
+            results.push(serde_json::json!({
+                "account_id": acc_id,
+                "fee": fee.to_string(),
+                "kind": result_kind,
+                "posted": false,
+                "reason": "no fee counterparty account (seed the ledger or configure the fee income account)",
+            }));
+        }
+    }
+}
+
+/// The counterparty key a scheduled charge books against.
+///
+/// A scheduled fee or interest movement must have a REAL counterparty: a
+/// posting whose debit and credit legs are the same account nets to zero and
+/// silently charges nothing. These keys mirror `SEED_ACCOUNTS` in
+/// `seed_accounts.rs`, so the resolver below always has a target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CounterpartyKind {
+    MaintenanceFeeIncome,
+    InactivityFeeIncome,
+    MinimumBalanceFeeIncome,
+    InterestPaid,
+    AccruedInterestPayable,
+}
+
+impl CounterpartyKind {
+    /// The seeded `accounts.product_type` this kind resolves to.
+    fn seeded_key(self) -> &'static str {
+        match self {
+            Self::MaintenanceFeeIncome => "maintenance_fee_income",
+            Self::InactivityFeeIncome => "inactivity_fee_income",
+            Self::MinimumBalanceFeeIncome => "minimum_balance_fee_income",
+            Self::InterestPaid => "interest_paid",
+            Self::AccruedInterestPayable => "accrued_interest_payable",
+        }
+    }
+
+    /// The product parameter that may override the seeded account with the
+    /// bank's own choice. A configured value wins; otherwise the seeded
+    /// internal account is used.
+    fn parameter_key(self) -> &'static str {
+        match self {
+            Self::MaintenanceFeeIncome => "monthly_maintenance_fee_income_account",
+            Self::InactivityFeeIncome => "inactivity_fee_income_account",
+            Self::MinimumBalanceFeeIncome => "minimum_balance_fee_income_account",
+            Self::InterestPaid => "interest_paid_account",
+            Self::AccruedInterestPayable => "accrued_interest_payable_account",
+        }
+    }
+}
+
+/// Resolve the counterparty account for a scheduled charge.
+///
+/// Order: an explicit account id in the product parameters, then the seeded
+/// internal account for this kind and denomination. Returns `None` when
+/// neither exists - the caller then refuses the movement rather than booking
+/// a self-referencing posting that nets to nothing.
+pub(crate) async fn resolve_counterparty(
+    pool: &sqlx::PgPool,
+    env_id: Uuid,
+    kind: CounterpartyKind,
+    params: &serde_json::Value,
+    denom: &str,
+) -> Option<Uuid> {
+    // 1. The bank's explicit configuration wins.
+    if let Some(configured) = params
+        .get(kind.parameter_key())
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .and_then(|s| Uuid::parse_str(s).ok())
+    {
+        let exists: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM accounts WHERE id = $1 AND env_id = $2")
+                .bind(configured)
+                .bind(env_id)
+                .fetch_optional(&*pool)
+                .await
+                .ok()
+                .flatten();
+        if exists.is_some() {
+            return exists;
+        }
+        tracing::warn!(
+            account_id = %configured,
+            parameter = kind.parameter_key(),
+            "configured counterparty account does not exist - falling back to the seeded internal account"
+        );
+    }
+
+    // 2. The seeded internal account for this kind and denomination.
+    sqlx::query_scalar(
+        r#"SELECT id FROM accounts
+            WHERE env_id = $1 AND account_type = 'internal'
+              AND product_type = $2 AND denomination = $3
+              AND deleted_at IS NULL
+            ORDER BY created_at LIMIT 1"#,
+    )
+    .bind(env_id)
+    .bind(kind.seeded_key())
+    .bind(denom)
+    .fetch_optional(&*pool)
+    .await
+    .ok()
+    .flatten()
 }
 
 /// Run the account's on-schedule modules from the effective date and submit
@@ -1414,16 +1627,24 @@ mod schedule_tests {
         );
     }
 
-    /// Fee instruction shape: debit == credit (the fee is charged against
-    /// the account itself), amount rendered from the Decimal, instruction
-    /// type FEE_APPLICATION.
+    /// Fee instruction shape: the customer is DEBITED and a distinct income
+    /// counterparty is CREDITED.
+    ///
+    /// This is the regression guard for the defect where the two legs were
+    /// the same account, which made every scheduled fee net to zero - the
+    /// bank charged nothing and the customer paid nothing.
     #[test]
-    fn fee_instruction_shape() {
+    fn fee_instruction_charges_a_real_counterparty() {
         let acct = Uuid::new_v4();
-        let instr = fee_instruction(acct, "CAD", Decimal::new(1050, 2), "monthly fee");
+        let income = Uuid::new_v4();
+        let instr = fee_instruction(acct, income, "CAD", Decimal::new(1050, 2), "monthly fee");
         assert_eq!(instr.instruction_type, "FEE_APPLICATION");
-        assert_eq!(instr.debit_account, acct);
-        assert_eq!(instr.credit_account, acct);
+        assert_eq!(instr.debit_account, acct, "the customer is charged");
+        assert_eq!(instr.credit_account, income, "a distinct income account receives");
+        assert_ne!(
+            instr.debit_account, instr.credit_account,
+            "a self-referencing fee nets to zero and charges nothing"
+        );
         assert_eq!(instr.amount, "10.50");
         assert_eq!(instr.denomination, "CAD");
         assert_eq!(instr.description.as_deref(), Some("monthly fee"));
@@ -1431,11 +1652,51 @@ mod schedule_tests {
         assert!(instr.client_transaction_id.is_none());
     }
 
-    /// Zero-fee instruction still produces a well-formed (amount 0) record.
+    /// The degenerate same-account shape the scheduler must never submit.
     #[test]
-    fn fee_instruction_zero_amount() {
-        let instr = fee_instruction(Uuid::nil(), "USD", Decimal::ZERO, "zero");
-        assert_eq!(instr.amount, "0");
-        assert_eq!(instr.debit_account, Uuid::nil());
+    fn fee_instruction_detects_a_self_reference() {
+        let acct = Uuid::new_v4();
+        let instr = fee_instruction(acct, acct, "CAD", Decimal::new(100, 2), "bad");
+        assert_eq!(
+            instr.debit_account, instr.credit_account,
+            "the builder faithfully renders what it is given; the scheduler guards against it"
+        );
+    }
+
+    /// Counterparty keys match the seeded internal accounts exactly, so the
+    /// resolver always has a target when the ledger has been seeded.
+    #[test]
+    fn counterparty_keys_match_the_seeded_accounts() {
+        assert_eq!(CounterpartyKind::MaintenanceFeeIncome.seeded_key(), "maintenance_fee_income");
+        assert_eq!(CounterpartyKind::InactivityFeeIncome.seeded_key(), "inactivity_fee_income");
+        assert_eq!(
+            CounterpartyKind::MinimumBalanceFeeIncome.seeded_key(),
+            "minimum_balance_fee_income"
+        );
+        assert_eq!(CounterpartyKind::InterestPaid.seeded_key(), "interest_paid");
+        assert_eq!(
+            CounterpartyKind::AccruedInterestPayable.seeded_key(),
+            "accrued_interest_payable"
+        );
+    }
+
+    /// Configured parameter keys match the admin product-parameter catalogue,
+    /// so a bank's explicit choice is honoured.
+    #[test]
+    fn counterparty_parameter_keys_are_the_documented_ones() {
+        assert_eq!(
+            CounterpartyKind::MaintenanceFeeIncome.parameter_key(),
+            "monthly_maintenance_fee_income_account"
+        );
+        assert_eq!(CounterpartyKind::InactivityFeeIncome.parameter_key(), "inactivity_fee_income_account");
+        assert_eq!(
+            CounterpartyKind::MinimumBalanceFeeIncome.parameter_key(),
+            "minimum_balance_fee_income_account"
+        );
+        assert_eq!(CounterpartyKind::InterestPaid.parameter_key(), "interest_paid_account");
+        assert_eq!(
+            CounterpartyKind::AccruedInterestPayable.parameter_key(),
+            "accrued_interest_payable_account"
+        );
     }
 }

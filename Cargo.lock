@@ -660,6 +660,7 @@ dependencies = [
  "anyhow",
  "axum",
  "bank8",
+ "bank8-policy-harness",
  "chrono",
  "dotenvy",
  "futures-util",
@@ -705,6 +706,14 @@ dependencies = [
  "chrono",
  "serde",
  "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "bank8-policy-harness"
+version = "1.0.0"
+dependencies = [
+ "sentin8",
  "uuid",
 ]
 

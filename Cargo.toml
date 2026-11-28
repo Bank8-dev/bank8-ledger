@@ -52,3 +52,7 @@ utoipa = { version = "5", features = ["chrono", "uuid", "decimal"] }
 sentin8-cron-sdk = { git = "https://github.com/Sentin8/sentin8-cron", tag = "cron-sdk-v1.0.0" }
 sentin8-flow-sdk = { git = "https://github.com/Sentin8/sentin8-flow", tag = "flow-sdk-v1.0.0" }
 sentin8-func-sdk = { git = "https://github.com/Sentin8/sentin8-func", tag = "func-sdk-v1.0.0" }
+
+[dev-dependencies]
+# Shared Sentin8:Policy contract - one copy instead of eight (TST-11).
+bank8-policy-harness = { path = "../bank8-policy-harness" }

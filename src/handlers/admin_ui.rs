@@ -621,6 +621,8 @@ pub async fn submit_posting_form(
                 .unwrap_or_else(|| "TRANSFER".into()),
             debit_account: debit,
             credit_account: credit,
+            debit_address: "DEFAULT".into(),
+            credit_address: "DEFAULT".into(),
             amount,
             denomination,
             value_timestamp: None,
