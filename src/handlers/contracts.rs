@@ -293,6 +293,9 @@ pub async fn simulate_contract(
         Some(&callback_base),
         Some(&callback_token),
         Some("/v1/internal/func-host"),
+        // Simulation always re-runs and writes no domain rows, so replaying it
+        // must not return a cached hook result - no idempotency key.
+        None,
     )
     .await
     .map_err(|e| (StatusCode::BAD_GATEWAY, format!("simulation failed: {e}")))?;

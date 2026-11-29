@@ -19,6 +19,8 @@ use sentin8_func_sdk::client::{CallbackConfig, ExecuteRequest, FuncClient};
 /// `module_id` is the WASM module ID from the product version's `sentin8_func_version_id`.
 /// `hook` is the hook name (e.g. "pre_posting").
 /// `context` is the JSON context passed to the WASM module.
+/// `idempotency_key` makes a replayed Func call a cache hit instead of a
+/// second execution; callers pass the domain event/instruction id.
 pub async fn call_hook(
     client: &FuncClient,
     module_id: &str,
@@ -27,6 +29,7 @@ pub async fn call_hook(
     callback_base_url: Option<&str>,
     callback_auth_token: Option<&str>,
     callback_internal_path: Option<&str>,
+    idempotency_key: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let cb = if let (Some(url), Some(token), Some(path)) = (
         callback_base_url,
@@ -46,6 +49,7 @@ pub async fn call_hook(
         hook: hook.to_string(),
         context,
         callback_config: cb,
+        idempotency_key,
     };
     let result = client
         .execute(module_id, &req)
@@ -65,6 +69,7 @@ pub async fn call_hook_raw(
     callback_base_url: Option<&str>,
     callback_auth_token: Option<&str>,
     callback_internal_path: Option<&str>,
+    idempotency_key: Option<String>,
 ) -> Result<serde_json::Value, String> {
     call_hook(
         client,
@@ -74,6 +79,7 @@ pub async fn call_hook_raw(
         callback_base_url,
         callback_auth_token,
         callback_internal_path,
+        idempotency_key,
     )
     .await
 }
@@ -112,6 +118,9 @@ pub async fn republish_post_posting(
         Some(&base),
         Some(&token),
         Some("/v1/internal/func-host"),
+        // The republisher exists to re-invoke a hook whose side effect was
+        // lost, so a cache key would turn the retry into a no-op cache hit.
+        None,
     )
     .await
     {

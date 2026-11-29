@@ -393,6 +393,7 @@ pub fn print(section: Option<String>) -> anyhow::Result<()> {
         service_type: "bank8:ledger",
         subdomain: "bank8-ledger",
         health_path: "/v1/health",
+        exposure: "internal",
         admin_scopes: ADMIN_SCOPES,
         error_codes: ERROR_CODES,
         consent_providers: &[],
