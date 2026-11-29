@@ -250,7 +250,9 @@ pub fn allocate(
     // domain part: which weight each holder carries, and how to say why a
     // distribution cannot be made.
     let amounts = bank8::money::allocate_amounts(gross, &weights, scale).map_err(|e| match e {
-        bank8::money::AllocationError::ZeroTotalWeight => DistributionError::ZeroTotalUnits { class },
+        bank8::money::AllocationError::ZeroTotalWeight => {
+            DistributionError::ZeroTotalUnits { class }
+        }
         bank8::money::AllocationError::NoParties => DistributionError::NoHolders { class },
         bank8::money::AllocationError::NonPositiveAmount { amount } => {
             DistributionError::NonPositiveAmount { amount }
