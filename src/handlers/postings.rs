@@ -111,7 +111,7 @@ pub async fn create_posting(
     headers: HeaderMap,
     Json(req): Json<CreatePostingRequest>,
 ) -> Result<Json<PostingResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -559,7 +559,7 @@ pub async fn create_posting_async(
     headers: HeaderMap,
     Json(req): Json<AsyncPostingRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -655,7 +655,7 @@ pub async fn get_posting(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<PostingResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -699,7 +699,7 @@ pub async fn get_posting_instructions(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Vec<serde_json::Value>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -766,7 +766,7 @@ pub async fn list_postings_batches(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<PostingBatchRow>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -824,7 +824,7 @@ pub async fn list_dlq(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<DlqResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -926,7 +926,7 @@ pub async fn republish_dlq(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<DlqRepublishAck>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,

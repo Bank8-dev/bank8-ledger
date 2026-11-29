@@ -126,7 +126,28 @@ pub async fn build_state(
     // DCR registration here.
     let policy_engine = core.admin.policy.clone();
 
+    // Certificate-workload map (auth DESIGN §4.3f): the posting callers
+    // (payments-ledger, lending, accounting, branch) present a workload
+    // certificate and NO bearer, so the money path needs this map to resolve
+    // their identity. Fail-open-with-warning at boot: the bearer path keeps
+    // serving while token-free calls fail closed until the next boot.
+    let workload_registry = match sentin8::auth::workload_registry::WorkloadMap::boot_load(
+        "bank8:ledger",
+    )
+    .await
+    {
+        Ok(map) => map,
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                "ledger: workload registry map unavailable at boot - certificate-workload calls fail-closed until next boot"
+            );
+            sentin8::auth::workload_registry::WorkloadMap::boot_load_empty("bank8:ledger")
+        }
+    };
+
     let state = AppState {
+        workload_registry,
         config: Arc::new(config),
         pool: core.pool.clone(),
         bus_client,

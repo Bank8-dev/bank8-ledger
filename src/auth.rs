@@ -15,7 +15,7 @@
 //! scope-holding callers is unchanged while Shield (roles/relations/attrs)
 //! becomes the decision.
 
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{self, HeaderMap, StatusCode};
 
 use crate::config::LedgerConfig;
 
@@ -30,4 +30,35 @@ pub async fn verify_token(
     headers: &HeaderMap,
 ) -> Result<AuthContext, (StatusCode, String)> {
     sentin8::auth::client::verify_bearer_token(&config.sentin8_auth_client, headers).await
+}
+
+/// Bearer-first, certificate fallback (DESIGN §5) - the canonical order Sys
+/// uses.
+///
+/// A Bearer JWT always wins (user/delegated/acting-actor flows, where
+/// `act.sub` names the acting user). The client-certificate workload identity
+/// is resolved ONLY when no Authorization header is present, which is the
+/// pure-M2M shape: Payments/Lending/Accounting/Branch posting to
+/// `/v1/postings` present a workload certificate and no token at all.
+///
+/// Without this branch the money path was dead end-to-end: the callers are
+/// built with `build_workload_http` (the TLS handshake IS the identity, no
+/// token is minted anywhere), so a bearer-only check answered
+/// `401 missing Authorization header` on every posting.
+pub async fn verify(
+    registry: &sentin8::auth::workload_registry::WorkloadMap,
+    config: &LedgerConfig,
+    headers: &HeaderMap,
+) -> Result<AuthContext, (StatusCode, String)> {
+    let has_bearer = headers.contains_key(http::header::AUTHORIZATION)
+        || headers.contains_key("authorization");
+    if !has_bearer {
+        if let Some(workload) =
+            sentin8::auth::client::resolve_workload_identity(registry, headers).await?
+        {
+            let tls = sentin8::middleware::context::TLSContext::from_headers(headers);
+            return Ok(AuthContext::from_workload(workload, tls.env_id));
+        }
+    }
+    verify_token(config, headers).await
 }

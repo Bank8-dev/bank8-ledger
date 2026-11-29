@@ -81,6 +81,10 @@ pub struct AppState {
     /// handlers verify the token (steps 1-4) then evaluate a
     /// `bank8:ledger:<resource>:<action>` target; no JWT scope check remains.
     pub policy: Arc<crate::policy::Engine>,
+    /// Boot-loaded certificate-workload map (auth DESIGN §4.3f): resolves the
+    /// caller's identity for token-free M2M calls from the TLS-injected
+    /// client-certificate headers.
+    pub workload_registry: sentin8::auth::workload_registry::WorkloadMap,
     /// Shared Sentin8:Policy admin surface (§3.6) - same engine
     /// instance the request path evaluates.
     pub admin: sentin8::shield::admin::SharedAdminState,
