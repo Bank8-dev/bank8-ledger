@@ -180,9 +180,9 @@ Complete table inventory with purpose and visibility:
 | `ledger.outbox` / `ledger.audit_journal` | Producer tables (relay/pusher drained) | FORCE |
 | `deferred_fees` / `deferred_fee_releases` | Fee income received before delivery: the fee, its recognition method and term, and one immutable row per recognised period | FORCE |
 | `tax_withholdings` | Tax deducted from interest paid, held as a liability until remitted - one row per account, jurisdiction and tax period | FORCE |
-| `equity_holdings` | Who holds which class and how many units - one live row per (account, class); units are a distribution weight, not money | FORCE |
-| `equity_distributions` | One declared distribution per (class, period): rate per unit, declared gross, tax withheld, net paid | FORCE |
-| `equity_distribution_lines` | One immutable row per holder per distribution: the exact split, before and after tax | FORCE |
+| `equity_holdings` | Who holds which class, how many units, and from when (`opened_on` / `closed_on`) - the span is what entitlement is measured over. One live row per (account, class) | FORCE |
+| `equity_distributions` | One declared distribution per (class, period): explicit `period_start`/`period_end`, rate per unit, declared gross, tax withheld, net paid | FORCE |
+| `equity_distribution_lines` | One immutable row per holder per distribution: the share-days credited, the exact split, before and after tax | FORCE |
 
 **Posting lifecycle**:
 
@@ -265,6 +265,20 @@ flowchart TD
     E --> G["post: Dr holder / Cr Tax Payable"]
 ```
 
+*Entitlement is share-days within the period, not a snapshot.* The weight a
+holder carries into the split is `units x days held`, where the span is clipped
+into the declared period: from the later of the holding's `opened_on` and
+`period_start`, to the earlier of `closed_on` and `period_end`. A holder present
+for 1 day of a 90-day period is entitled to 1/90; a holder who bought the day
+before the record date earns that day only. Paying an end-of-period snapshot
+pays the recent buyer as if they had held from the start - the common error, and
+the one the reference implementation is careful to avoid.
+
+*Documented limitation.* Until a per-purchase equity transaction ledger exists, a
+mid-period top-up is weighted from the holding's `opened_on`, so the holder is
+under-entitled for the units added later. It is conservative - it never
+over-pays - and it is stated rather than hidden.
+
 *Why largest remainder, not per-holder rounding.* A declared amount is a fixed
 sum. Three equal holders of 100.00 are each owed 33.333, which rounds to 33.33
 three times - 99.99 distributed, a cent stranded on the liability every period,
@@ -273,6 +287,13 @@ more than was declared. `crate::equity::allocate` floors every share, then
 distributes the leftover currency units to the largest fractional parts, so the
 parts sum to the whole exactly. The tie-break is the account id, so a rerun over
 the same register allocates identically.
+
+*Why the reference implementation's arithmetic is not copied.* Apache Fineract
+computes `amountPerShareDay = amount.doubleValue() / numberOfShareDays` and
+multiplies per account. That is a `double` holding money, which bank8 forbids
+(invariant 10), and it does not guarantee the per-account amounts sum to the
+declared `amount` - the stranded-cent problem reappears through the floating
+division. We adopt its entitlement basis (share-days) and reject its arithmetic.
 
 *Why a true floor and not `round_dp`.* `round_dp` is half-up and can round a
 share UP; clamping that with `.min(exact)` returns the unrounded value and leaves

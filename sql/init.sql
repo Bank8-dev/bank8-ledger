@@ -1576,9 +1576,9 @@ CREATE TABLE IF NOT EXISTS ledger.equity_distributions (
     env_id           UUID NOT NULL,
     denomination     TEXT NOT NULL,
     class            TEXT NOT NULL CHECK (class IN ('ordinary', 'preference')),
-    -- The distribution period, 'YYYY-MM'. Part of the idempotency key: a bank
-    -- declares one ordinary dividend per period, and a replay of the COB run
-    -- must collide rather than declare a second one.
+    -- The distribution period label, 'YYYY-MM' or 'YYYY-H1'. Part of the
+    -- idempotency key: a bank declares one dividend per class per period, and a
+    -- replay of the COB run must collide rather than declare a second one.
     period           TEXT NOT NULL,
     rate_per_unit    NUMERIC(28,10) NOT NULL CHECK (rate_per_unit >= 0),
     -- The declared amount. Every line must sum to this exactly; `allocate` uses
@@ -1629,6 +1629,40 @@ DROP POLICY IF EXISTS equity_distribution_lines_dml ON ledger.equity_distributio
 CREATE POLICY equity_distribution_lines_dml ON ledger.equity_distribution_lines
     USING (sentin8_context_initialized() AND env_id = sentin8_current_env_id())
     WITH CHECK (sentin8_context_initialized() AND env_id = sentin8_current_env_id());
+
+-- Entitlement is share-DAYS held within the declared period, so a distribution
+-- needs a real date window, not just a 'YYYY-MM' label: a bank may declare a
+-- month, a half-year or a 45-day period. Added additively because
+-- `CREATE TABLE IF NOT EXISTS` above does not alter an existing table - the
+-- columns would otherwise silently fail to appear on an already-provisioned
+-- database, which is how a feature ships "working" and writes nothing.
+ALTER TABLE ledger.equity_distributions
+    ADD COLUMN IF NOT EXISTS period_start DATE,
+    ADD COLUMN IF NOT EXISTS period_end   DATE;
+-- Defaulted so an existing row stays valid; the module always sets real bounds.
+UPDATE ledger.equity_distributions
+   SET period_start = COALESCE(period_start, date_trunc('month', declared_on)::date),
+       period_end   = COALESCE(period_end, (date_trunc('month', declared_on) + INTERVAL '1 month' - INTERVAL '1 day')::date)
+ WHERE period_start IS NULL OR period_end IS NULL;
+ALTER TABLE ledger.equity_distributions ALTER COLUMN period_start SET NOT NULL;
+ALTER TABLE ledger.equity_distributions ALTER COLUMN period_end   SET NOT NULL;
+-- The denominator of the split, stored so a paid distribution can be
+-- re-explained later without rerunning against a register that has changed.
+ALTER TABLE ledger.equity_distributions
+    ADD COLUMN IF NOT EXISTS total_share_days NUMERIC(28,10) NOT NULL DEFAULT 0;
+
+-- units x days held inside the period: the weight this holder carried, and the
+-- justification for the amount. Stored for the same reason.
+ALTER TABLE ledger.equity_distribution_lines
+    ADD COLUMN IF NOT EXISTS share_days NUMERIC(30,10) NOT NULL DEFAULT 0;
+-- A holder can legitimately hold zero units in a period (bought after the end);
+-- the row still records why they received nothing.
+ALTER TABLE ledger.equity_distribution_lines
+    DROP CONSTRAINT IF EXISTS equity_distribution_lines_units_check;
+ALTER TABLE ledger.equity_distribution_lines
+    ADD CONSTRAINT equity_distribution_lines_units_check CHECK (units >= 0);
+ALTER TABLE ledger.equity_distribution_lines
+    ADD CONSTRAINT equity_distribution_lines_share_days_check CHECK (share_days >= 0);
 
 -- The grant is authoritative: REVOKE first, so re-applying over a database where
 -- broader privileges had once been granted results in the state this file

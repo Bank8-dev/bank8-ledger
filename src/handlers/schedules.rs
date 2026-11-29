@@ -2447,7 +2447,7 @@ async fn declare_equity_distribution(
     // The register: active holdings of this class. Read before declaring because
     // the declared amount follows from the units outstanding.
     let rows = sqlx::query(
-        r#"SELECT holder_account_id, units
+        r#"SELECT holder_account_id, units, opened_on, closed_on
              FROM equity_holdings
             WHERE env_id = $1 AND class = $2 AND status = 'active'
             ORDER BY holder_account_id"#,
@@ -2464,6 +2464,10 @@ async fn declare_equity_distribution(
             account_id: r.get("holder_account_id"),
             class,
             units: r.get("units"),
+            // The span is what entitlement is measured over, so it is read with
+            // the holding rather than inferred later.
+            opened_on: r.get("opened_on"),
+            closed_on: r.get("closed_on"),
         })
         .collect();
 
@@ -2477,6 +2481,17 @@ async fn declare_equity_distribution(
         }));
         return Ok(());
     }
+
+    // The declared window. `period` stays the idempotency label; these are the
+    // bounds entitlement is measured over. A month by default, but the shape is a
+    // real date range so a bank can declare a half-year or a 45-day period.
+    let (period_start, period_end): (chrono::NaiveDate, chrono::NaiveDate) = sqlx::query_as(
+        r#"SELECT date_trunc('month', CURRENT_DATE)::date,
+                  (date_trunc('month', CURRENT_DATE) + INTERVAL '1 month' - INTERVAL '1 day')::date"#,
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(|e| format!("distribution period bounds: {e}"))?;
 
     let total_units: Decimal = holdings.iter().map(|h| h.units).sum();
     let gross = crate::equity::gross_for(rate, total_units, 2);
@@ -2499,10 +2514,16 @@ async fn declare_equity_distribution(
 
     // Claim the declaration. `None` means another caller already declared this
     // class for this period, so there is nothing left to do.
+    let total_share_days: Decimal = holdings
+        .iter()
+        .map(|h| h.share_days(period_start, period_end))
+        .sum();
+
     let claimed: Option<Uuid> = sqlx::query_scalar(
         r#"INSERT INTO equity_distributions
-             (env_id, denomination, class, period, rate_per_unit, gross_amount, status)
-           VALUES ($1, $2, $3, $4, $5, $6, 'declared')
+             (env_id, denomination, class, period, period_start, period_end,
+              rate_per_unit, gross_amount, total_share_days, status)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'declared')
            ON CONFLICT (env_id, class, period) DO NOTHING
            RETURNING id"#,
     )
@@ -2510,8 +2531,11 @@ async fn declare_equity_distribution(
     .bind(denomination)
     .bind(class.as_str())
     .bind(&period)
+    .bind(period_start)
+    .bind(period_end)
     .bind(rate)
     .bind(gross)
+    .bind(total_share_days)
     .fetch_optional(pool)
     .await
     .map_err(|e| format!("declare {} distribution: {e}", class.as_str()))?;
@@ -2526,7 +2550,8 @@ async fn declare_equity_distribution(
         return Ok(());
     };
 
-    let allocations = crate::equity::allocate(gross, &holdings, 2).map_err(|e| e.to_string())?;
+    let allocations = crate::equity::allocate(gross, &holdings, period_start, period_end, 2)
+        .map_err(|e| e.to_string())?;
 
     // Retained earnings is the source: a distribution returns profit to the
     // holders, so equity falls rather than an expense being booked.
@@ -2607,14 +2632,16 @@ async fn declare_equity_distribution(
 
         sqlx::query(
             r#"INSERT INTO equity_distribution_lines
-                 (env_id, distribution_id, holder_account_id, units, gross, tax_withheld, net)
-               VALUES ($1, $2, $3, $4, $5, $6, $7)
+                 (env_id, distribution_id, holder_account_id, units, share_days,
+                  gross, tax_withheld, net)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
                ON CONFLICT (distribution_id, holder_account_id) DO NOTHING"#,
         )
         .bind(env_id)
         .bind(distribution_id)
         .bind(a.account_id)
         .bind(units)
+        .bind(a.share_days)
         .bind(a.gross)
         .bind(tax)
         .bind(net)

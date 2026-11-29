@@ -1302,6 +1302,32 @@ async fn equity_tables_are_tenant_scoped_and_declare_once_per_period() {
         "equity_holdings needs UNIQUE (env_id, holder_account_id, class)"
     );
 
+    // Entitlement is share-DAYS within an explicit window, so the columns that
+    // carry that must exist and be NOT NULL. If `period_start`/`period_end` were
+    // missing the split would have no window to clip spans into, and `share_days`
+    // is the recorded justification for every amount paid.
+    let (has_dates, has_share_days): (bool, bool) = sqlx::query_as(
+        r#"SELECT
+             (SELECT count(*) = 2 FROM information_schema.columns
+               WHERE table_schema = 'ledger' AND table_name = 'equity_distributions'
+                 AND column_name IN ('period_start', 'period_end') AND is_nullable = 'NO'),
+             (SELECT count(*) = 1 FROM information_schema.columns
+               WHERE table_schema = 'ledger' AND table_name = 'equity_distribution_lines'
+                 AND column_name = 'share_days' AND is_nullable = 'NO')"#,
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("column probe");
+    assert!(
+        has_dates,
+        "equity_distributions needs NOT NULL period_start/period_end - the window \
+         entitlement is measured over"
+    );
+    assert!(
+        has_share_days,
+        "equity_distribution_lines needs share_days - the recorded weight"
+    );
+
     // A declared amount must be positive and the withheld tax non-negative:
     // a negative withholding would be a credit to the holder.
     let constrained: i64 = sqlx::query_scalar(
