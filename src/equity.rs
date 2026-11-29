@@ -35,7 +35,7 @@
 //! that money.
 
 use chrono::NaiveDate;
-use rust_decimal::{Decimal, RoundingStrategy};
+use rust_decimal::Decimal;
 use uuid::Uuid;
 
 /// The class of share a holding represents.
@@ -232,7 +232,6 @@ pub fn allocate(
     // The weight is share-DAYS, not units: a holder present for one day of a
     // 90-day period carries 1/90 of the weight, which is what stops a buyer the
     // day before the record date being paid as if they had held throughout.
-    let mut total_weight = Decimal::ZERO;
     let mut weights: Vec<Decimal> = Vec::with_capacity(holders.len());
     for h in holders {
         if h.units <= Decimal::ZERO {
@@ -241,73 +240,35 @@ pub fn allocate(
                 units: h.units,
             });
         }
-        let w = h.share_days(period_start, period_end);
-        total_weight += w;
-        weights.push(w);
-    }
-    if total_weight <= Decimal::ZERO {
-        // Every holding fell outside the period, so there is nothing to divide
-        // by - and refusing is right, because paying an empty weight would give
-        // the whole declared amount to whoever sorted first.
-        return Err(DistributionError::ZeroTotalUnits { class });
+        weights.push(h.share_days(period_start, period_end));
     }
 
-    // The smallest unit of currency at this scale, e.g. 0.01 at scale 2.
-    let step = Decimal::new(1, scale);
-
-    // Floor each exact share to the currency step, remembering what was dropped.
-    let mut planned: Vec<(Uuid, Decimal, Decimal)> = Vec::with_capacity(holders.len());
-    let mut distributed = Decimal::ZERO;
-    for (h, weight) in holders.iter().zip(weights.iter()) {
-        let exact = gross * weight / total_weight;
-        // A true FLOOR at the currency scale - not `round_dp`, which is
-        // half-up. Rounding half-up can round a share UP, and clamping that with
-        // `.min(exact)` returns the unrounded value, leaving a holder with more
-        // decimal places than the currency has. Rounding toward zero is the only
-        // operation that guarantees `floored <= exact` at exactly `scale` dp.
-        let floored = exact.round_dp_with_strategy(scale, RoundingStrategy::ToZero);
-        distributed += floored;
-        planned.push((h.account_id, floored, exact - floored));
-    }
-
-    // Hand out what flooring left behind, largest fractional part first.
-    //
-    // Quantised to the currency step so the loop always terminates: a caller who
-    // passes an amount with more precision than the scale would otherwise leave
-    // a leftover that is not a whole number of steps, and decrementing it by
-    // `step` forever would hang a scheduled job.
-    let mut leftover =
-        (gross - distributed).round_dp_with_strategy(scale, RoundingStrategy::ToZero);
-    if !leftover.is_zero() {
-        let mut order: Vec<usize> = (0..planned.len()).collect();
-        order.sort_by(|&a, &b| {
-            planned[b]
-                .2
-                .cmp(&planned[a].2)
-                // Deterministic tie-break so a rerun allocates identically.
-                .then_with(|| planned[a].0.cmp(&planned[b].0))
-        });
-        // Bounded by construction, but capped so a future change to the
-        // quantisation above cannot turn this into an infinite loop in COB.
-        let mut guard = 0usize;
-        let max_steps = (gross / step)
-            .trunc()
-            .to_string()
-            .parse::<usize>()
-            .unwrap_or(usize::MAX);
-        while leftover > Decimal::ZERO && guard <= max_steps {
-            let target = order[guard % order.len()];
-            planned[target].1 += step;
-            leftover -= step;
-            guard += 1;
+    // The split itself is NOT reimplemented here. Exact allocation by largest
+    // remainder is one algorithm with one shared implementation
+    // (`bank8::money`), because a second copy is how one gets fixed and the other
+    // does not - with money as the failure mode. This function's job is only the
+    // domain part: which weight each holder carries, and how to say why a
+    // distribution cannot be made.
+    let amounts = bank8::money::allocate_amounts(gross, &weights, scale).map_err(|e| match e {
+        bank8::money::AllocationError::ZeroTotalWeight => DistributionError::ZeroTotalUnits { class },
+        bank8::money::AllocationError::NoParties => DistributionError::NoHolders { class },
+        bank8::money::AllocationError::NonPositiveAmount { amount } => {
+            DistributionError::NonPositiveAmount { amount }
         }
-    }
+        bank8::money::AllocationError::NegativeWeight { weight, .. } => {
+            DistributionError::NonPositiveUnits {
+                account_id: Uuid::nil(),
+                units: weight,
+            }
+        }
+    })?;
 
-    Ok(planned
-        .into_iter()
-        .zip(weights.into_iter())
-        .map(|((account_id, gross, _), share_days)| Allocation {
-            account_id,
+    Ok(holders
+        .iter()
+        .zip(weights)
+        .zip(amounts)
+        .map(|((h, share_days), gross)| Allocation {
+            account_id: h.account_id,
             gross,
             share_days,
         })
