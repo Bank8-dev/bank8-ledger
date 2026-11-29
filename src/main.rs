@@ -16,18 +16,30 @@
 // runtime and never return memory; measured 4 MB+ RSS growth per request
 #[allow(dead_code)]
 mod auth;
+// The product-data modules below are libraries: `lib.rs` exposes them whole and
+// the 225 unit tests exercise them directly, but this binary reaches only the
+// slice its scheduled work needs (a deposit's maturity dates, a hold's release
+// rule, an interest term's posting cadence). Without this annotation the
+// remainder is reported `never used` and - because CI denies warnings - the
+// blocking build gate fails. Every sibling module here already carries the same
+// annotation for the same reason.
+#[allow(dead_code)]
 mod collections;
 #[allow(dead_code)]
 mod config;
 #[allow(dead_code)]
 mod cron_client;
+#[allow(dead_code)]
 mod deferred_fees;
+#[allow(dead_code)]
 mod deposits;
 #[allow(dead_code)]
 mod func_hooks;
 #[allow(dead_code)]
 mod handlers;
+#[allow(dead_code)]
 mod holds;
+#[allow(dead_code)]
 mod interest;
 mod ledger_aliases;
 #[allow(dead_code)]
@@ -50,6 +62,7 @@ mod registration;
 mod server;
 #[allow(dead_code)]
 mod statements;
+#[allow(dead_code)]
 mod tax;
 #[allow(dead_code)]
 mod tenant_snapshot;
