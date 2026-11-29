@@ -731,7 +731,7 @@ pub async fn get_posting_instructions(
 
 // ── DLQ ──────────────────────────────────────────────────────────────────
 
-/// `GET /v1/admin/postings` - posting batches list (RFW DataTable).
+/// `GET /v1/admin/postings` - posting batches list (SDUI DataTable).
 
 /// One posting batch row (admin view).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]

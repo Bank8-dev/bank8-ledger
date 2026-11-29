@@ -1065,7 +1065,7 @@
         "operationId": "submit_account_form",
         "responses": {
           "200": {
-            "description": "RFW page/ack response",
+            "description": "SDUI page/ack response",
             "content": {
               "application/json": {
                 "schema": {
@@ -1093,7 +1093,7 @@
         "operationId": "submit_account_edit",
         "responses": {
           "200": {
-            "description": "RFW page/ack response",
+            "description": "SDUI page/ack response",
             "content": {
               "application/json": {
                 "schema": {
@@ -1269,11 +1269,11 @@
         "tags": [
           "admin-ui"
         ],
-        "summary": "`GET /v1/admin/balances` - account balances view (RFW DataTable rows).",
+        "summary": "`GET /v1/admin/balances` - account balances view (SDUI DataTable rows).",
         "operationId": "admin_balances",
         "responses": {
           "200": {
-            "description": "RFW page/ack response",
+            "description": "SDUI page/ack response",
             "content": {
               "application/json": {
                 "schema": {
@@ -1363,7 +1363,7 @@
         "operationId": "discard_dlq_entry",
         "responses": {
           "200": {
-            "description": "RFW page/ack response",
+            "description": "SDUI page/ack response",
             "content": {
               "application/json": {
                 "schema": {
@@ -1387,7 +1387,7 @@
         "tags": [
           "ledger"
         ],
-        "summary": "`POST /v1/admin/dlq/{id}/republish` - RFW alias of\n`POST /v1/dlq/{id}/republish`.",
+        "summary": "`POST /v1/admin/dlq/{id}/republish` - SDUI alias of\n`POST /v1/dlq/{id}/republish`.",
         "operationId": "admin_republish_dlq",
         "parameters": [
           {
@@ -1488,7 +1488,7 @@
         "operationId": "submit_flag_form",
         "responses": {
           "200": {
-            "description": "RFW page/ack response",
+            "description": "SDUI page/ack response",
             "content": {
               "application/json": {
                 "schema": {
@@ -1601,7 +1601,7 @@
         "operationId": "submit_parameter_form",
         "responses": {
           "200": {
-            "description": "RFW page/ack response",
+            "description": "SDUI page/ack response",
             "content": {
               "application/json": {
                 "schema": {
@@ -1952,7 +1952,7 @@
         "operationId": "submit_posting_form",
         "responses": {
           "200": {
-            "description": "RFW page/ack response",
+            "description": "SDUI page/ack response",
             "content": {
               "application/json": {
                 "schema": {
@@ -2005,11 +2005,11 @@
         "tags": [
           "admin-ui"
         ],
-        "summary": "`POST /v1/admin/products` - handle product creation form submission.\nCalled by the RFW form renderer when the user clicks \"Create Product\".\nCreates the product and returns an `AdminUiResponse::redirect` so the\nRFW renderer navigates back to the products list.",
+        "summary": "`POST /v1/admin/products` - handle product creation form submission.\nCalled by the SDUI form renderer when the user clicks \"Create Product\".\nCreates the product and returns an `AdminUiResponse::redirect` so the\nSDUI renderer navigates back to the products list.",
         "operationId": "submit_product_form",
         "responses": {
           "200": {
-            "description": "RFW page/ack response",
+            "description": "SDUI page/ack response",
             "content": {
               "application/json": {
                 "schema": {
@@ -2072,7 +2072,7 @@
         "operationId": "submit_product_edit",
         "responses": {
           "200": {
-            "description": "RFW page/ack response",
+            "description": "SDUI page/ack response",
             "content": {
               "application/json": {
                 "schema": {
@@ -2096,7 +2096,7 @@
         "tags": [
           "ledger"
         ],
-        "summary": "`POST /v1/admin/products/{id}/activate` - RFW alias of\n`POST /v1/products/{id}/activate`.",
+        "summary": "`POST /v1/admin/products/{id}/activate` - SDUI alias of\n`POST /v1/products/{id}/activate`.",
         "operationId": "admin_activate_product",
         "parameters": [
           {
@@ -2168,7 +2168,7 @@
         "operationId": "submit_product_version",
         "responses": {
           "200": {
-            "description": "RFW page/ack response",
+            "description": "SDUI page/ack response",
             "content": {
               "application/json": {
                 "schema": {
@@ -2441,7 +2441,7 @@
         "operationId": "submit_restriction_form",
         "responses": {
           "200": {
-            "description": "RFW page/ack response",
+            "description": "SDUI page/ack response",
             "content": {
               "application/json": {
                 "schema": {
@@ -2500,7 +2500,7 @@
         "operationId": "admin_settings",
         "responses": {
           "200": {
-            "description": "RFW page/ack response",
+            "description": "SDUI page/ack response",
             "content": {
               "application/json": {
                 "schema": {
@@ -2524,11 +2524,11 @@
         "tags": [
           "admin-ui"
         ],
-        "summary": "`GET /v1/admin/statements` - recent statements (RFW DataTable rows).",
+        "summary": "`GET /v1/admin/statements` - recent statements (SDUI DataTable rows).",
         "operationId": "admin_statements",
         "responses": {
           "200": {
-            "description": "RFW page/ack response",
+            "description": "SDUI page/ack response",
             "content": {
               "application/json": {
                 "schema": {
@@ -2552,7 +2552,7 @@
         "tags": [
           "admin-ui"
         ],
-        "summary": "GET /v1/admin/ui/{page} - return RFW definition for the requested admin page.",
+        "summary": "GET /v1/admin/ui/{page} - return SDUI definition for the requested admin page.",
         "operationId": "get_admin_ui",
         "responses": {
           "200": {
@@ -6016,7 +6016,7 @@
           "widgets": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/RemoteWidget"
+              "$ref": "#/components/schemas/SduiWidget"
             },
             "description": "The root widget tree."
           }
@@ -8107,7 +8107,7 @@
       },
       "PolicyModeBody": {
         "type": "object",
-        "description": "`POST /v1/admin/policy-sets/{mode}` body (RFW row actions).",
+        "description": "`POST /v1/admin/policy-sets/{mode}` body (SDUI row actions).",
         "required": [
           "policy_set_name"
         ],
@@ -8210,7 +8210,7 @@
       },
       "PolicySetRow": {
         "type": "object",
-        "description": "One policy set in the list view (the RFW row shape).",
+        "description": "One policy set in the list view (the SDUI row shape).",
         "required": [
           "id",
           "policy_set_name",
@@ -8233,7 +8233,7 @@
           },
           "id": {
             "type": "string",
-            "description": "The set name; doubles as the RFW row id."
+            "description": "The set name; doubles as the SDUI row id."
           },
           "mode": {
             "type": "string",
@@ -8293,7 +8293,7 @@
       },
       "PostingBatchRow": {
         "type": "object",
-        "description": "`GET /v1/admin/postings` - posting batches list (RFW DataTable).\nOne posting batch row (admin view).",
+        "description": "`GET /v1/admin/postings` - posting batches list (SDUI DataTable).\nOne posting batch row (admin view).",
         "required": [
           "id",
           "batch_id",
@@ -8759,7 +8759,7 @@
           }
         }
       },
-      "RemoteWidget": {
+      "SduiWidget": {
         "oneOf": [
           {
             "type": "object",
@@ -8771,9 +8771,9 @@
               "children": {
                 "type": "array",
                 "items": {
-                  "$ref": "#/components/schemas/RemoteWidget"
+                  "$ref": "#/components/schemas/SduiWidget"
                 },
-                "description": "Child widgets.\n\n`no_recursion` keeps the derive from forwarding the reference\ncollection back into [`RemoteWidget`]'s manual `ToSchema::schemas` -\nrecursion terminates at the `$ref` (see the RemoteWidget schema impl)."
+                "description": "Child widgets.\n\n`no_recursion` keeps the derive from forwarding the reference\ncollection back into [`SduiWidget`]'s manual `ToSchema::schemas` -\nrecursion terminates at the `$ref` (see the SduiWidget schema impl)."
               },
               "direction": {
                 "$ref": "#/components/schemas/ContainerDirection",
@@ -8994,9 +8994,9 @@
               "children": {
                 "type": "array",
                 "items": {
-                  "$ref": "#/components/schemas/RemoteWidget"
+                  "$ref": "#/components/schemas/SduiWidget"
                 },
-                "description": "Card body widgets (`no_recursion` - see [`RemoteWidget`])."
+                "description": "Card body widgets (`no_recursion` - see [`SduiWidget`])."
               },
               "subtitle": {
                 "type": [
@@ -9098,9 +9098,9 @@
               "children": {
                 "type": "array",
                 "items": {
-                  "$ref": "#/components/schemas/RemoteWidget"
+                  "$ref": "#/components/schemas/SduiWidget"
                 },
-                "description": "Child widgets (`no_recursion` - see [`RemoteWidget`])."
+                "description": "Child widgets (`no_recursion` - see [`SduiWidget`])."
               },
               "spacing": {
                 "type": "number",
@@ -9125,9 +9125,9 @@
               "children": {
                 "type": "array",
                 "items": {
-                  "$ref": "#/components/schemas/RemoteWidget"
+                  "$ref": "#/components/schemas/SduiWidget"
                 },
-                "description": "Child widgets (`no_recursion` - see [`RemoteWidget`])."
+                "description": "Child widgets (`no_recursion` - see [`SduiWidget`])."
               },
               "spacing": {
                 "type": "number",
@@ -9789,9 +9789,9 @@
           "children": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/RemoteWidget"
+              "$ref": "#/components/schemas/SduiWidget"
             },
-            "description": "Card body widgets (`no_recursion` - see [`RemoteWidget`])."
+            "description": "Card body widgets (`no_recursion` - see [`SduiWidget`])."
           },
           "subtitle": {
             "type": [
@@ -9852,9 +9852,9 @@
           "children": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/RemoteWidget"
+              "$ref": "#/components/schemas/SduiWidget"
             },
-            "description": "Child widgets (`no_recursion` - see [`RemoteWidget`])."
+            "description": "Child widgets (`no_recursion` - see [`SduiWidget`])."
           },
           "spacing": {
             "type": "number",
@@ -9873,9 +9873,9 @@
           "children": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/RemoteWidget"
+              "$ref": "#/components/schemas/SduiWidget"
             },
-            "description": "Child widgets.\n\n`no_recursion` keeps the derive from forwarding the reference\ncollection back into [`RemoteWidget`]'s manual `ToSchema::schemas` -\nrecursion terminates at the `$ref` (see the RemoteWidget schema impl)."
+            "description": "Child widgets.\n\n`no_recursion` keeps the derive from forwarding the reference\ncollection back into [`SduiWidget`]'s manual `ToSchema::schemas` -\nrecursion terminates at the `$ref` (see the SduiWidget schema impl)."
           },
           "direction": {
             "$ref": "#/components/schemas/ContainerDirection",
@@ -10135,9 +10135,9 @@
           "children": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/RemoteWidget"
+              "$ref": "#/components/schemas/SduiWidget"
             },
-            "description": "Child widgets (`no_recursion` - see [`RemoteWidget`])."
+            "description": "Child widgets (`no_recursion` - see [`SduiWidget`])."
           },
           "spacing": {
             "type": "number",

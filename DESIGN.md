@@ -356,7 +356,7 @@ Internal (proxy-back, M2M bearer + env cross-check):
 | `POST /v1/internal/schedules/run` | Sentin8:Cron | due-schedule batch generation |
 | `POST /v1/internal/func-host` | Sentin8:Func | tenant hook execution (module ids from schedule contracts) |
 
-Admin/RFW: `/v1/admin/ui/{page}` + `/v1/admin/{resource}` POST aliases
+Admin/SDUI: `/v1/admin/ui/{page}` + `/v1/admin/{resource}` POST aliases
 - 19 pages (overview, accounts, postings, products, schedules, dlq,
 reconcile, balances, parameters, restrictions, flags, customers,
 statements, settings, policy-sets, policy-decisions, relations,

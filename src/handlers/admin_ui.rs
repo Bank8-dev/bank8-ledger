@@ -3,20 +3,20 @@
 // SPDX-FileCopyrightText: Copyright Contributors to the Bank8:Ledger
 // SPDX-License-Identifier: Apache-2.0
 
-//! Bank8:Ledger Admin UI handlers - RFW (Remote Flutter Widget) definitions.
+//! Bank8:Ledger Admin UI handlers - SDUI (Server-Driven UI) definitions.
 //! Each handler returns an `AdminUiPage` (or `AdminUiResponse`) that Sentin8:Dash
 //! fetches via `GET /v1/admin/ui/{page}` and renders at runtime.
-//! See `sentin8-architecture-principles.md` §4.15 for the full Remote UI architecture.
+//! See `sentin8-architecture-principles.md` §4.15 for the full Server-Driven UI architecture.
 
 use axum::{
     extract::{Path, Query, State},
     http::HeaderMap,
     Json,
 };
-use sentin8::rfw::page::*;
-use sentin8::rfw::policy_pages::AdminDataRows;
-use sentin8::rfw::response::AdminUiResponse;
-use sentin8::rfw::widget::*;
+use sentin8::sdui::page::*;
+use sentin8::sdui::policy_pages::AdminDataRows;
+use sentin8::sdui::response::AdminUiResponse;
+use sentin8::sdui::widget::*;
 use serde::Deserialize;
 use sqlx::Row;
 
@@ -31,14 +31,14 @@ pub struct AdminUiQuery {
     get,
     path = "/v1/admin/ui/{page}",
     responses(
-        (status = 200, description = "OK", body = sentin8::rfw::AdminUiResponse),
+        (status = 200, description = "OK", body = sentin8::sdui::AdminUiResponse),
         (status = 401, description = "Not authenticated"),
         (status = 403, description = "Missing the ledger scope gate"),
     ),
     security(),
     tag = "admin-ui",
 )]
-/// GET /v1/admin/ui/{page} - return RFW definition for the requested admin page.
+/// GET /v1/admin/ui/{page} - return SDUI definition for the requested admin page.
 pub async fn get_admin_ui(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -96,8 +96,8 @@ pub async fn get_admin_ui(
         "settings" => settings_page(),
         // ── Policy Studio (design §3.7, story 28.14) - shared page
         // constructors; the guard guarantees `Some` (§3.7 dispatch).
-        p if sentin8::rfw::policy_page("bank8:ledger", p).is_some() => {
-            sentin8::rfw::policy_page("bank8:ledger", p)
+        p if sentin8::sdui::policy_page("bank8:ledger", p).is_some() => {
+            sentin8::sdui::policy_page("bank8:ledger", p)
                 .expect("policy_page checked in guard")
                 .build()
         }
@@ -135,7 +135,7 @@ pub async fn get_admin_ui(
     post,
     path = "/v1/admin/products",
     responses(
-        (status = 200, description = "RFW page/ack response", body = AdminUiResponse),
+        (status = 200, description = "SDUI page/ack response", body = AdminUiResponse),
         (status = 401, description = "Not authenticated"),
         (status = 403, description = "Missing the ledger scope gate"),
     ),
@@ -143,9 +143,9 @@ pub async fn get_admin_ui(
     tag = "admin-ui",
 )]
 /// `POST /v1/admin/products` - handle product creation form submission.
-/// Called by the RFW form renderer when the user clicks "Create Product".
+/// Called by the SDUI form renderer when the user clicks "Create Product".
 /// Creates the product and returns an `AdminUiResponse::redirect` so the
-/// RFW renderer navigates back to the products list.
+/// SDUI renderer navigates back to the products list.
 pub async fn submit_product_form(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -255,7 +255,7 @@ pub async fn submit_product_form(
     put,
     path = "/v1/admin/products/{id}",
     responses(
-        (status = 200, description = "RFW page/ack response", body = AdminUiResponse),
+        (status = 200, description = "SDUI page/ack response", body = AdminUiResponse),
         (status = 401, description = "Not authenticated"),
         (status = 403, description = "Missing the ledger scope gate"),
     ),
@@ -329,7 +329,7 @@ pub async fn submit_product_edit(
     post,
     path = "/v1/admin/products/{id}/versions",
     responses(
-        (status = 200, description = "RFW page/ack response", body = AdminUiResponse),
+        (status = 200, description = "SDUI page/ack response", body = AdminUiResponse),
         (status = 401, description = "Not authenticated"),
         (status = 403, description = "Missing the ledger scope gate"),
     ),
@@ -434,7 +434,7 @@ fn form_uuid(body: &serde_json::Value, key: &str) -> Option<uuid::Uuid> {
     post,
     path = "/v1/admin/accounts",
     responses(
-        (status = 200, description = "RFW page/ack response", body = AdminUiResponse),
+        (status = 200, description = "SDUI page/ack response", body = AdminUiResponse),
         (status = 401, description = "Not authenticated"),
         (status = 403, description = "Missing the ledger scope gate"),
     ),
@@ -506,7 +506,7 @@ pub async fn submit_account_form(
     put,
     path = "/v1/admin/accounts/{id}",
     responses(
-        (status = 200, description = "RFW page/ack response", body = AdminUiResponse),
+        (status = 200, description = "SDUI page/ack response", body = AdminUiResponse),
         (status = 401, description = "Not authenticated"),
         (status = 403, description = "Missing the ledger scope gate"),
     ),
@@ -564,7 +564,7 @@ pub async fn submit_account_edit(
 /// Acknowledgement after an admin posting form submission (typed body).
 #[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub struct AdminPostingAck {
-    /// The RFW route to navigate back to.
+    /// The SDUI route to navigate back to.
     pub redirect: String,
     /// The created posting instruction id.
     pub posting_id: uuid::Uuid,
@@ -576,7 +576,7 @@ pub struct AdminPostingAck {
     post,
     path = "/v1/admin/postings",
     responses(
-        (status = 200, description = "RFW page/ack response", body = AdminUiResponse),
+        (status = 200, description = "SDUI page/ack response", body = AdminUiResponse),
         (status = 401, description = "Not authenticated"),
         (status = 403, description = "Missing the ledger scope gate"),
     ),
@@ -643,7 +643,7 @@ pub async fn submit_posting_form(
     post,
     path = "/v1/admin/parameters",
     responses(
-        (status = 200, description = "RFW page/ack response", body = AdminUiResponse),
+        (status = 200, description = "SDUI page/ack response", body = AdminUiResponse),
         (status = 401, description = "Not authenticated"),
         (status = 403, description = "Missing the ledger scope gate"),
     ),
@@ -704,7 +704,7 @@ pub async fn submit_parameter_form(
     post,
     path = "/v1/admin/restriction-sets",
     responses(
-        (status = 200, description = "RFW page/ack response", body = AdminUiResponse),
+        (status = 200, description = "SDUI page/ack response", body = AdminUiResponse),
         (status = 401, description = "Not authenticated"),
         (status = 403, description = "Missing the ledger scope gate"),
     ),
@@ -770,7 +770,7 @@ pub async fn submit_restriction_form(
     post,
     path = "/v1/admin/flags",
     responses(
-        (status = 200, description = "RFW page/ack response", body = AdminUiResponse),
+        (status = 200, description = "SDUI page/ack response", body = AdminUiResponse),
         (status = 401, description = "Not authenticated"),
         (status = 403, description = "Missing the ledger scope gate"),
     ),
@@ -832,7 +832,7 @@ pub async fn submit_flag_form(
     post,
     path = "/v1/admin/dlq/{id}/discard",
     responses(
-        (status = 200, description = "RFW page/ack response", body = AdminUiResponse),
+        (status = 200, description = "SDUI page/ack response", body = AdminUiResponse),
         (status = 401, description = "Not authenticated"),
         (status = 403, description = "Missing the ledger scope gate"),
     ),
@@ -957,14 +957,14 @@ pub async fn admin_reconcile_summary(
     get,
     path = "/v1/admin/balances",
     responses(
-        (status = 200, description = "RFW page/ack response", body = AdminUiResponse),
+        (status = 200, description = "SDUI page/ack response", body = AdminUiResponse),
         (status = 401, description = "Not authenticated"),
         (status = 403, description = "Missing the ledger scope gate"),
     ),
     security(),
     tag = "admin-ui",
 )]
-/// `GET /v1/admin/balances` - account balances view (RFW DataTable rows).
+/// `GET /v1/admin/balances` - account balances view (SDUI DataTable rows).
 pub async fn admin_balances(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1035,7 +1035,7 @@ pub struct AdminSettings {
     get,
     path = "/v1/admin/settings",
     responses(
-        (status = 200, description = "RFW page/ack response", body = AdminUiResponse),
+        (status = 200, description = "SDUI page/ack response", body = AdminUiResponse),
         (status = 401, description = "Not authenticated"),
         (status = 403, description = "Missing the ledger scope gate"),
     ),
@@ -1070,14 +1070,14 @@ pub async fn admin_settings(
     get,
     path = "/v1/admin/statements",
     responses(
-        (status = 200, description = "RFW page/ack response", body = AdminUiResponse),
+        (status = 200, description = "SDUI page/ack response", body = AdminUiResponse),
         (status = 401, description = "Not authenticated"),
         (status = 403, description = "Missing the ledger scope gate"),
     ),
     security(),
     tag = "admin-ui",
 )]
-/// `GET /v1/admin/statements` - recent statements (RFW DataTable rows).
+/// `GET /v1/admin/statements` - recent statements (SDUI DataTable rows).
 pub async fn admin_statements(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1127,10 +1127,10 @@ pub async fn admin_statements(
 
 fn overview_page() -> AdminUiPage {
     AdminPage::new("Ledger Overview")
-        .widget(RemoteWidget::Card(WidgetCard {
+        .widget(SduiWidget::Card(WidgetCard {
             title: Some("Summary".into()),
             subtitle: None,
-            children: vec![RemoteWidget::Text(WidgetText {
+            children: vec![SduiWidget::Text(WidgetText {
                 text: "Product catalog, accounts, posting console, schedules, DLQ, reconciliation."
                     .into(),
                 text_type: WidgetTextType::Body,
@@ -1139,7 +1139,7 @@ fn overview_page() -> AdminUiPage {
             })],
             actions: vec![],
         }))
-        .widget(RemoteWidget::DataTable(WidgetDataTable {
+        .widget(SduiWidget::DataTable(WidgetDataTable {
             columns: vec![
                 WidgetDataTableColumn {
                     key: "id".into(),
@@ -1197,7 +1197,7 @@ fn accounts_page() -> AdminUiPage {
             endpoint: None,
             icon: Some("0xe145".into()),
         })
-        .widget(RemoteWidget::DataTable(WidgetDataTable {
+        .widget(SduiWidget::DataTable(WidgetDataTable {
             columns: vec![
                 WidgetDataTableColumn {
                     key: "id".into(),
@@ -1248,10 +1248,10 @@ fn accounts_page() -> AdminUiPage {
 
 fn postings_page() -> AdminUiPage {
     AdminPage::new("Postings")
-        .widget(RemoteWidget::Card(WidgetCard {
+        .widget(SduiWidget::Card(WidgetCard {
             title: Some("New Posting".into()),
             subtitle: None,
-            children: vec![RemoteWidget::Form(WidgetForm {
+            children: vec![SduiWidget::Form(WidgetForm {
                 fields: vec![
                     WidgetFormField {
                         key: "debit_account_id".into(),
@@ -1333,7 +1333,7 @@ fn postings_page() -> AdminUiPage {
             })],
             actions: vec![],
         }))
-        .widget(RemoteWidget::DataTable(WidgetDataTable {
+        .widget(SduiWidget::DataTable(WidgetDataTable {
             columns: vec![
                 WidgetDataTableColumn {
                     key: "id".into(),
@@ -1377,7 +1377,7 @@ fn products_page() -> AdminUiPage {
             endpoint: None,
             icon: Some("0xe145".into()),
         })
-        .widget(RemoteWidget::DataTable(WidgetDataTable {
+        .widget(SduiWidget::DataTable(WidgetDataTable {
             columns: vec![
                 WidgetDataTableColumn {
                     key: "id".into(),
@@ -2656,10 +2656,10 @@ fn product_type_selection_page() -> AdminUiPage {
     // navigates to the config form. The button label includes the product
     // name, description, tside, and currencies so the user sees a summary
     // before clicking.
-    let cards: Vec<RemoteWidget> = PRODUCT_TYPES
+    let cards: Vec<SduiWidget> = PRODUCT_TYPES
         .iter()
         .map(|pt| {
-            RemoteWidget::Button(WidgetButton {
+            SduiWidget::Button(WidgetButton {
                 label: format!(
                     "{}\n{} ({})\nCurrencies: {} · {} modules",
                     pt.name,
@@ -2677,7 +2677,7 @@ fn product_type_selection_page() -> AdminUiPage {
         .collect();
 
     AdminPage::new("Select Product Type")
-        .widget(RemoteWidget::Container(WidgetContainer {
+        .widget(SduiWidget::Container(WidgetContainer {
             direction: ContainerDirection::Vertical,
             spacing: 12.0,
             padding: 16.0,
@@ -2745,7 +2745,7 @@ async fn product_create_config_page(
     let internal_accounts = fetch_internal_accounts(pool, env_id, default_denom).await;
 
     AdminPage::new(format!("Create {} ({})", pt.name, pt.tside))
-        .widget(RemoteWidget::Form(WidgetForm {
+        .widget(SduiWidget::Form(WidgetForm {
             fields: vec![
                 WidgetFormField {
                     key: "name".into(),
@@ -2919,7 +2919,7 @@ fn product_detail_page(id: &str) -> AdminUiPage {
             icon: Some("0xe876".into()),
         })
         // Product info table - fetches the single product by ID.
-        .widget(RemoteWidget::DataTable(WidgetDataTable {
+        .widget(SduiWidget::DataTable(WidgetDataTable {
             columns: vec![
                 WidgetDataTableColumn {
                     key: "name".into(),
@@ -2973,7 +2973,7 @@ fn product_detail_page(id: &str) -> AdminUiPage {
             row_actions: vec![],
         }))
         // Versions table - shows all versions for this product.
-        .widget(RemoteWidget::DataTable(WidgetDataTable {
+        .widget(SduiWidget::DataTable(WidgetDataTable {
             columns: vec![
                 WidgetDataTableColumn {
                     key: "version_number".into(),
@@ -3025,7 +3025,7 @@ fn product_detail_page(id: &str) -> AdminUiPage {
 /// Product edit page - edit name, modules, parameters.
 fn product_edit_page(id: &str) -> AdminUiPage {
     AdminPage::new("Edit Product")
-        .widget(RemoteWidget::Form(WidgetForm {
+        .widget(SduiWidget::Form(WidgetForm {
             fields: vec![
                 WidgetFormField {
                     key: "name".into(),
@@ -3149,7 +3149,7 @@ fn product_versions_page(id: &str) -> AdminUiPage {
             endpoint: None,
             icon: Some("0xe145".into()),
         })
-        .widget(RemoteWidget::DataTable(WidgetDataTable {
+        .widget(SduiWidget::DataTable(WidgetDataTable {
             columns: vec![
                 WidgetDataTableColumn {
                     key: "version_number".into(),
@@ -3208,7 +3208,7 @@ fn product_versions_page(id: &str) -> AdminUiPage {
 /// Product version create page - form for creating a new version.
 fn product_version_create_page(id: &str) -> AdminUiPage {
     AdminPage::new("New Product Version")
-        .widget(RemoteWidget::Form(WidgetForm {
+        .widget(SduiWidget::Form(WidgetForm {
             fields: vec![
                 WidgetFormField {
                     key: "tside".into(),
@@ -3300,7 +3300,7 @@ fn product_version_create_page(id: &str) -> AdminUiPage {
 /// Parameter create page.
 fn parameter_create_page() -> AdminUiPage {
     AdminPage::new("Create Parameter")
-        .widget(RemoteWidget::Form(WidgetForm {
+        .widget(SduiWidget::Form(WidgetForm {
             fields: vec![
                 WidgetFormField {
                     key: "name".into(),
@@ -3431,7 +3431,7 @@ fn parameter_create_page() -> AdminUiPage {
 /// Restriction create page.
 fn restriction_create_page() -> AdminUiPage {
     AdminPage::new("Create Restriction Set")
-        .widget(RemoteWidget::Form(WidgetForm {
+        .widget(SduiWidget::Form(WidgetForm {
             fields: vec![
                 WidgetFormField {
                     key: "restriction_definition_id".into(),
@@ -3497,7 +3497,7 @@ fn restriction_create_page() -> AdminUiPage {
 /// Flag create page.
 fn flag_create_page() -> AdminUiPage {
     AdminPage::new("Create Flag")
-        .widget(RemoteWidget::Form(WidgetForm {
+        .widget(SduiWidget::Form(WidgetForm {
             fields: vec![
                 WidgetFormField {
                     key: "flag_definition_id".into(),
@@ -3571,7 +3571,7 @@ fn flag_create_page() -> AdminUiPage {
 
 fn schedules_page() -> AdminUiPage {
     AdminPage::new("Schedules")
-        .widget(RemoteWidget::DataTable(WidgetDataTable {
+        .widget(SduiWidget::DataTable(WidgetDataTable {
             columns: vec![
                 WidgetDataTableColumn {
                     key: "id".into(),
@@ -3619,7 +3619,7 @@ fn schedules_page() -> AdminUiPage {
 /// status filter lets operators isolate failed/overridden job sets.
 fn jobs_page() -> AdminUiPage {
     AdminPage::new("Jobs")
-        .widget(RemoteWidget::DataTable(WidgetDataTable {
+        .widget(SduiWidget::DataTable(WidgetDataTable {
             columns: vec![
                 WidgetDataTableColumn {
                     key: "id".into(),
@@ -3684,7 +3684,7 @@ fn jobs_page() -> AdminUiPage {
 
 fn dlq_page() -> AdminUiPage {
     AdminPage::new("Dead-Letter Queue")
-        .widget(RemoteWidget::DataTable(WidgetDataTable {
+        .widget(SduiWidget::DataTable(WidgetDataTable {
             columns: vec![
                 WidgetDataTableColumn {
                     key: "id".into(),
@@ -3728,7 +3728,7 @@ fn dlq_page() -> AdminUiPage {
 
 fn reconcile_page() -> AdminUiPage {
     AdminPage::new("Reconciliation")
-        .widget(RemoteWidget::Text(WidgetText {
+        .widget(SduiWidget::Text(WidgetText {
             text: "Reconciliation dashboard - match/mismatch summary.".into(),
             text_type: WidgetTextType::Body,
             align: TextAlign::Left,
@@ -3739,7 +3739,7 @@ fn reconcile_page() -> AdminUiPage {
 
 fn balances_page() -> AdminUiPage {
     AdminPage::new("Balances")
-        .widget(RemoteWidget::DataTable(WidgetDataTable {
+        .widget(SduiWidget::DataTable(WidgetDataTable {
             columns: vec![
                 WidgetDataTableColumn {
                     key: "account_id".into(),
@@ -3797,7 +3797,7 @@ fn parameters_page() -> AdminUiPage {
             endpoint: None,
             icon: Some("0xe145".into()),
         })
-        .widget(RemoteWidget::DataTable(WidgetDataTable {
+        .widget(SduiWidget::DataTable(WidgetDataTable {
             columns: vec![
                 WidgetDataTableColumn {
                     key: "name".into(),
@@ -3862,7 +3862,7 @@ fn restrictions_page() -> AdminUiPage {
             endpoint: None,
             icon: Some("0xe145".into()),
         })
-        .widget(RemoteWidget::DataTable(WidgetDataTable {
+        .widget(SduiWidget::DataTable(WidgetDataTable {
             columns: vec![
                 WidgetDataTableColumn {
                     key: "id".into(),
@@ -3934,7 +3934,7 @@ fn flags_page() -> AdminUiPage {
             endpoint: None,
             icon: Some("0xe145".into()),
         })
-        .widget(RemoteWidget::DataTable(WidgetDataTable {
+        .widget(SduiWidget::DataTable(WidgetDataTable {
             columns: vec![
                 WidgetDataTableColumn {
                     key: "id".into(),
@@ -3992,7 +3992,7 @@ fn flags_page() -> AdminUiPage {
 
 fn customers_page() -> AdminUiPage {
     AdminPage::new("Customers")
-        .widget(RemoteWidget::DataTable(WidgetDataTable {
+        .widget(SduiWidget::DataTable(WidgetDataTable {
             columns: vec![
                 WidgetDataTableColumn {
                     key: "id".into(),
@@ -4029,7 +4029,7 @@ fn customers_page() -> AdminUiPage {
 
 fn statements_page() -> AdminUiPage {
     AdminPage::new("Statements")
-        .widget(RemoteWidget::Text(WidgetText {
+        .widget(SduiWidget::Text(WidgetText {
             text: "Statement management - list and download account statements.".into(),
             text_type: WidgetTextType::Body,
             align: TextAlign::Left,
@@ -4040,7 +4040,7 @@ fn statements_page() -> AdminUiPage {
 
 fn settings_page() -> AdminUiPage {
     AdminPage::new("Ledger Settings")
-        .widget(RemoteWidget::Text(WidgetText {
+        .widget(SduiWidget::Text(WidgetText {
             text: "Bank8:Ledger configuration settings.".into(),
             text_type: WidgetTextType::Body,
             align: TextAlign::Left,

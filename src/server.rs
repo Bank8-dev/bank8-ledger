@@ -346,12 +346,12 @@ pub fn routes(
             "/v1/dlq/{id}/republish",
             post(handlers::postings::republish_dlq),
         )
-        // ── Admin UI (RFW) ─────────────────────────────────────────────────
+        // ── Admin UI (SDUI) ─────────────────────────────────────────────────
         .route(
             "/v1/admin/ui/{*page}",
             get(handlers::admin_ui::get_admin_ui),
         )
-        // Admin data endpoints (RFW data_endpoint calls - Dash prepends /v1/admin).
+        // Admin data endpoints (SDUI data_endpoint calls - Dash prepends /v1/admin).
         .route(
             "/v1/admin/products",
             get(crate::ledger_aliases::admin_list_products)

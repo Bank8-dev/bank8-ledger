@@ -210,7 +210,7 @@ pub async fn admin_restriction_sets(
     }
 }
 
-/// `POST /v1/admin/dlq/{id}/republish` - RFW alias of
+/// `POST /v1/admin/dlq/{id}/republish` - SDUI alias of
 /// `POST /v1/dlq/{id}/republish`.
 #[utoipa::path(
     post,
@@ -304,7 +304,7 @@ pub async fn admin_list_jobs(
     }
 }
 
-/// `POST /v1/admin/products/{id}/activate` - RFW alias of
+/// `POST /v1/admin/products/{id}/activate` - SDUI alias of
 /// `POST /v1/products/{id}/activate`.
 #[utoipa::path(
     post,
