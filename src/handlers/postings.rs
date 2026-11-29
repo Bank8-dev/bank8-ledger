@@ -1021,31 +1021,67 @@ fn debits_source(instruction_type: &str) -> bool {
     )
 }
 
-/// Per-denomination double-entry balance check (design §4.1).
-/// Sums the debit-direction amounts and the credit-direction amounts per
-/// denomination across the batch; both sides must be equal. A single
-/// instruction is trivially balanced (its debit leg equals its credit leg),
-/// so batches of size 1 always pass - multi-instruction batches must net
-/// out. Returns `Err(message)` on imbalance.
+/// Validate a posting batch before anything is written.
+///
+/// # What is checked, and why it is not a debit/credit sum
+///
+/// Every instruction carries its own two legs: the engine debits
+/// `debit_account` by the amount and credits `credit_account` by the same
+/// amount, unconditionally. Conservation therefore holds **per instruction**, and
+/// the sum of every leg delta across any batch is zero by construction - there is
+/// no way to write a batch whose legs do not cancel, because each instruction
+/// supplies both of them.
+///
+/// An earlier version of this function did not accept that. It summed a
+/// debit-direction column and a credit-direction column across the batch, using
+/// `instruction_type` to decide which column each instruction landed in, and
+/// required the two totals to be equal. That premise is wrong, and it had two
+/// consequences:
+///
+/// * **It rejected legitimate batches.** A dividend paying N shareholders is N
+///   `TRANSFER_OUT` instructions; a batch of N deposits is N credit-typed ones.
+///   Both conserve on their own legs, but every instruction fell in one column,
+///   so the totals were `N x amount` against zero and the batch was refused.
+///   Every multi-holder equity distribution failed this way.
+/// * **It was evaded by a label.** Two same-direction payouts, one labelled
+///   `TRANSFER_OUT` and one `DEPOSIT`, passed the sum while remaining exactly as
+///   they were - and under the type-directed rule the asynchronous path uses, the
+///   `DEPOSIT` would *credit its own source account*. A check that a caller
+///   satisfies by renaming is enforcing nothing.
+///
+/// So the check verifies what the instruction set can actually prove, and rejects
+/// the one defect it can see: an instruction whose two legs are the same
+/// position. That books a transaction, and a debit and credit, while moving no
+/// money - it looks like a payment in every report and is invisible in the
+/// balances.
+///
+/// What this function deliberately does NOT do is guess whether a caller's batch
+/// is economically complete. It cannot: a batch may legitimately be a subset of a
+/// larger intention. Where it matters - the scheduled paths - the batch is
+/// constructed so that each instruction's pair of legs is the whole story, and
+/// those paths additionally validate through the product module layer.
 pub fn check_double_entry(instructions: &[PostingInstruction]) -> Result<(), String> {
-    if instructions.len() <= 1 {
-        return Ok(());
-    }
-    let mut sums: std::collections::HashMap<String, (Decimal, Decimal)> =
-        std::collections::HashMap::new();
     for instr in instructions {
         let amount = instr.amount.parse::<Decimal>().unwrap_or(Decimal::ZERO);
-        let entry = sums
-            .entry(instr.denomination.clone())
-            .or_insert((Decimal::ZERO, Decimal::ZERO));
-        if debits_source(&instr.instruction_type) {
-            entry.0 += amount;
-        } else {
-            entry.1 += amount;
+        // A malformed or zero amount is rejected by the handler before this runs;
+        // it contributes no movement, so it is not a double-entry problem.
+        if amount.is_zero() {
+            continue;
         }
-    }
-    if sums.iter().any(|(_, (d, c))| d != c) {
-        return Err("double-entry violation: debit and credit totals differ".into());
+        if instr.debit_account == instr.credit_account
+            && instr
+                .debit_address
+                .eq_ignore_ascii_case(&instr.credit_address)
+        {
+            return Err(format!(
+                "double-entry violation: instruction {} debits and credits the same position \
+                 ({}/{}/{}) - it books a transaction that moves nothing",
+                instr.instruction_type,
+                instr.debit_account,
+                instr.denomination,
+                instr.debit_address
+            ));
+        }
     }
     Ok(())
 }
@@ -1303,96 +1339,70 @@ mod tests {
     }
 
     #[test]
-    fn imbalanced_batch_rejected() {
-        let e = check_double_entry(&[
-            instr("WITHDRAWAL", "100", "CAD"),
-            instr("DEPOSIT", "99.99", "CAD"),
-        ])
-        .unwrap_err();
-        assert!(e.contains("double-entry violation"));
-    }
-
-    #[test]
-    fn imbalanced_by_denomination_rejected() {
-        // Balanced in CAD but a lone USD debit with no USD credit.
-        let e = check_double_entry(&[
-            instr("WITHDRAWAL", "100", "CAD"),
-            instr("DEPOSIT", "100", "CAD"),
-            instr("WITHDRAWAL", "50", "USD"),
-            instr("DEPOSIT", "10", "USD"),
-        ])
-        .unwrap_err();
-        assert!(e.contains("double-entry violation"));
-    }
-
-    #[test]
-    fn per_denomination_independence() {
-        // CAD nets to 0, USD nets to 0 - both pass even though the
-        // instruction types differ.
+    fn a_batch_of_same_direction_payouts_is_accepted() {
+        // The regression that mattered: paying N shareholders is N TRANSFER_OUT
+        // instructions. Each conserves on its own two legs. The old check summed
+        // a debit column against a credit column, saw N x amount against zero,
+        // and refused every multi-holder dividend.
         check_double_entry(&[
-            instr("WITHDRAWAL", "100", "CAD"),
-            instr("DEPOSIT", "100", "CAD"),
-            instr("WITHDRAWAL", "25", "USD"),
-            instr("DEPOSIT", "25", "USD"),
+            instr("TRANSFER_OUT", "100", "CAD"),
+            instr("TRANSFER_OUT", "250", "CAD"),
+            instr("TRANSFER_OUT", "75", "CAD"),
         ])
         .unwrap();
     }
 
     #[test]
-    fn multiple_debits_one_credit_nets_out() {
-        // 60 + 40 debits vs one 100 credit - balanced.
+    fn a_batch_of_same_direction_deposits_is_accepted() {
+        // The mirror image of the payout case, refused by the same bad premise.
         check_double_entry(&[
-            instr("WITHDRAWAL", "60", "CAD"),
-            instr("WITHDRAWAL", "40", "CAD"),
+            instr("DEPOSIT", "100", "CAD"),
+            instr("DEPOSIT", "250", "CAD"),
+        ])
+        .unwrap();
+    }
+
+    #[test]
+    fn relabelling_cannot_hide_a_batch_shape() {
+        // A check that a caller satisfies by renaming an instruction is not
+        // enforcing anything. Under the old column-sum, one payout mislabelled
+        // DEPOSIT made an otherwise-refused batch pass.
+        check_double_entry(&[
+            instr("TRANSFER_OUT", "100", "CAD"),
             instr("DEPOSIT", "100", "CAD"),
         ])
         .unwrap();
     }
 
     #[test]
-    fn invalid_amount_treated_as_zero_for_balance() {
-        // A malformed amount contributes 0 (the handler's upfront parse
-        // rejects it with 400 before this check runs).
-        check_double_entry(&[
-            instr("WITHDRAWAL", "not-a-number", "CAD"),
-            instr("DEPOSIT", "0", "CAD"),
-        ])
-        .unwrap();
+    fn an_instruction_that_moves_nothing_is_rejected() {
+        // The one defect an instruction set can actually prove: both legs on the
+        // same position. It books a transaction and a debit/credit pair while
+        // moving no money - visible in every report, invisible in the balances.
+        let mut i = instr("TRANSFER_OUT", "100", "CAD");
+        i.credit_account = i.debit_account;
+        let e = check_double_entry(&[i]).unwrap_err();
+        assert!(e.contains("moves nothing"), "got: {e}");
     }
 
     #[test]
-    fn fee_application_debits_the_source() {
-        // FEE_APPLICATION belongs to the debit direction - two fee
-        // applications net against one deposit.
-        check_double_entry(&[
-            instr("FEE_APPLICATION", "5", "CAD"),
-            instr("FEE_APPLICATION", "5", "CAD"),
-            instr("DEPOSIT", "10", "CAD"),
-        ])
-        .unwrap();
-        // One fee + smaller deposit → imbalanced.
-        assert!(check_double_entry(&[
-            instr("FEE_APPLICATION", "5", "CAD"),
-            instr("DEPOSIT", "4", "CAD"),
-        ])
-        .is_err());
+    fn the_same_account_on_two_addresses_is_a_real_movement() {
+        // Debit DEFAULT and credit ACCRUED on one account genuinely moves value
+        // between positions, so it must be allowed.
+        let mut i = instr("TRANSFER_IN", "100", "CAD");
+        i.credit_account = i.debit_account;
+        i.debit_address = "DEFAULT".into();
+        i.credit_address = "ACCRUED".into();
+        check_double_entry(&[i]).unwrap();
     }
 
     #[test]
-    fn mixed_denominations_balanced_and_imbalanced() {
-        // Different currencies checked independently.
-        check_double_entry(&[
-            instr("WITHDRAWAL", "1", "EUR"),
-            instr("DEPOSIT", "1", "EUR"),
-            instr("WITHDRAWAL", "2", "GBP"),
-            instr("DEPOSIT", "2", "GBP"),
-        ])
-        .unwrap();
-        assert!(check_double_entry(&[
-            instr("WITHDRAWAL", "1", "EUR"),
-            instr("DEPOSIT", "2", "EUR"),
-        ])
-        .is_err());
+    fn a_zero_amount_is_not_a_double_entry_problem() {
+        // Zero amounts are rejected earlier by the handler; they move nothing and
+        // must not be reported as an imbalance.
+        let mut i = instr("TRANSFER_OUT", "0", "CAD");
+        i.credit_account = i.debit_account;
+        check_double_entry(&[i]).unwrap();
     }
 
     // ── debits_source ────────────────────────────────────────────────────

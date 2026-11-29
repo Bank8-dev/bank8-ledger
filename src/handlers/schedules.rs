@@ -2128,42 +2128,118 @@ mod schedule_tests {
         }
 
         #[test]
-        fn a_two_leg_scheduled_batch_must_net() {
-            // 100 out, 60 + 40 in: balanced, so a schedule that splits a fee
-            // across two income lines is accepted.
-            let balanced = vec![
+        fn a_scheduled_batch_of_same_direction_charges_is_accepted() {
+            // A fee run charges many accounts: N FEE_APPLICATION instructions in
+            // one batch. Each conserves on its own two legs, so the batch is
+            // legitimate. An earlier version of `check_double_entry` summed a
+            // debit column against a credit column and refused this, which would
+            // have failed every multi-account fee run.
+            let charges = vec![
                 instr("FEE_APPLICATION", "100.00", "CAD"),
-                instr("DEPOSIT", "60.00", "CAD"),
-                instr("DEPOSIT", "40.00", "CAD"),
-            ];
-            assert!(check_double_entry(&balanced).is_ok());
-
-            // 100 out but only 60 + 39 in: a cent unaccounted for. Previously
-            // this committed; it is now refused before any row is written.
-            let imbalanced = vec![
-                instr("FEE_APPLICATION", "100.00", "CAD"),
-                instr("DEPOSIT", "60.00", "CAD"),
-                instr("DEPOSIT", "39.00", "CAD"),
+                instr("FEE_APPLICATION", "60.00", "CAD"),
+                instr("FEE_APPLICATION", "40.00", "CAD"),
             ];
             assert!(
-                check_double_entry(&imbalanced).is_err(),
-                "a scheduled batch that does not net must be refused"
+                check_double_entry(&charges).is_ok(),
+                "a fee run charging several accounts is not an imbalance"
             );
         }
 
         #[test]
-        fn denominations_are_validated_separately_in_a_scheduled_batch() {
-            // A CAD surplus cannot mask a USD shortfall: they are different
-            // money and cannot cancel.
+        fn a_scheduled_batch_that_moves_nothing_is_refused() {
+            // The defect a scheduled batch can genuinely carry: a generated
+            // instruction whose two legs are the same position. It would book a
+            // transaction and a debit/credit pair while moving no money.
+            let mut degenerate = instr("FEE_APPLICATION", "100.00", "CAD");
+            degenerate.credit_account = degenerate.debit_account;
+            assert!(
+                check_double_entry(&[degenerate]).is_err(),
+                "a scheduled instruction that moves nothing must be refused"
+            );
+        }
+
+        #[test]
+        fn a_fee_split_across_income_lines_is_expressed_through_a_clearing_leg() {
+            // A single instruction has ONE credit leg, so "debit the customer 100,
+            // credit income A 60, credit income B 40" cannot be written as two
+            // instructions: the second would debit the customer again. The shape
+            // that works routes through a clearing account, and each instruction
+            // conserves on its own legs.
+            let clearing = Uuid::new_v4();
+            let customer = Uuid::new_v4();
+            let income_a = Uuid::new_v4();
+            let income_b = Uuid::new_v4();
+            let mk = |debit: Uuid, credit: Uuid, amount: &str| PostingInstruction {
+                instruction_type: "FEE_APPLICATION".into(),
+                debit_account: debit,
+                credit_account: credit,
+                debit_address: "DEFAULT".into(),
+                credit_address: "DEFAULT".into(),
+                amount: amount.into(),
+                denomination: "CAD".into(),
+                value_timestamp: None,
+                description: None,
+            };
             let batch = vec![
-                instr("FEE_APPLICATION", "100.00", "USD"),
-                instr("DEPOSIT", "90.00", "USD"),
-                instr("FEE_APPLICATION", "90.00", "CAD"),
-                instr("DEPOSIT", "100.00", "CAD"),
+                mk(customer, clearing, "100.00"),
+                mk(clearing, income_a, "60.00"),
+                mk(clearing, income_b, "40.00"),
             ];
             assert!(
-                check_double_entry(&batch).is_err(),
-                "pooling the denominations would wrongly pass this batch"
+                check_double_entry(&batch).is_ok(),
+                "a clearing-routed fee split conserves per instruction"
+            );
+        }
+
+        #[test]
+        fn a_multi_holder_dividend_batch_is_accepted() {
+            // The concrete regression: an equity distribution paying three
+            // holders pushes one TRANSFER_OUT per holder into a single batch.
+            // Every instruction is debit-typed and each conserves on its own two
+            // legs. The old column-sum check saw 3x the amount against zero and
+            // refused the whole distribution, so no multi-holder dividend could
+            // ever be posted.
+            let retained = Uuid::new_v4();
+            let mk = |holder: Uuid, amount: &str| PostingInstruction {
+                instruction_type: "TRANSFER_OUT".into(),
+                debit_account: retained,
+                credit_account: holder,
+                debit_address: "DEFAULT".into(),
+                credit_address: "DEFAULT".into(),
+                amount: amount.into(),
+                denomination: "CAD".into(),
+                value_timestamp: None,
+                description: Some("ordinary dividend".into()),
+            };
+            let batch = vec![
+                mk(Uuid::new_v4(), "333.34"),
+                mk(Uuid::new_v4(), "333.33"),
+                mk(Uuid::new_v4(), "333.33"),
+            ];
+            assert!(
+                check_double_entry(&batch).is_ok(),
+                "a dividend paying several holders must be postable"
+            );
+
+            // And with withholding tax on top, which adds one WITHDRAWAL per
+            // holder - still legitimate, and also refused by the old check.
+            let mut with_tax = batch;
+            let holder = Uuid::new_v4();
+            let tax = Uuid::new_v4();
+            with_tax.push(PostingInstruction {
+                instruction_type: "WITHDRAWAL".into(),
+                debit_account: holder,
+                credit_account: tax,
+                debit_address: "DEFAULT".into(),
+                credit_address: "DEFAULT".into(),
+                amount: "83.33".into(),
+                denomination: "CAD".into(),
+                value_timestamp: None,
+                description: Some("withholding on dividend".into()),
+            });
+            assert!(
+                check_double_entry(&with_tax).is_ok(),
+                "withholding alongside a distribution must be postable"
             );
         }
 
