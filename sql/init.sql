@@ -1261,9 +1261,17 @@ DROP POLICY IF EXISTS balance_snapshots_no_delete ON ledger.balance_snapshots;
 CREATE POLICY balance_snapshots_no_delete ON ledger.balance_snapshots FOR DELETE
     USING (false);
 
+-- The grant is authoritative, so it REVOKEs first.
+--
+-- A `GRANT` alone is silent about privileges granted earlier: re-running this
+-- script over a database where UPDATE or DELETE had once been granted left them
+-- in place, and a snapshot became rewritable while the file said it was not.
+-- Revoking explicitly means the script's stated intent is the state that
+-- results, however many times it is applied.
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'bank8_ledger_service') THEN
+        REVOKE ALL ON ledger.balance_snapshots FROM bank8_ledger_service;
         GRANT SELECT, INSERT ON ledger.balance_snapshots TO bank8_ledger_service;
     END IF;
 END $$;
@@ -1410,5 +1418,115 @@ DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'bank8_ledger_service') THEN
         GRANT SELECT, INSERT, UPDATE ON ledger.term_deposits TO bank8_ledger_service;
+    END IF;
+END $$;
+
+-- ── Deferred fee income ───────────────────────────────────────────────────
+--
+-- A fee received before the service it pays for has been delivered. Booking it
+-- to income on receipt would recognise revenue the bank has not earned, which
+-- overstates the current period and understates every later one.
+--
+-- The `ledger.accounts` row is *Unearned Fee Income* (a liability); this table
+-- is the schedule that releases it. `unearned` is the balance still owed as a
+-- service, and the release rows sum to exactly `amount` so the liability always
+-- clears to zero.
+
+CREATE TABLE IF NOT EXISTS ledger.deferred_fees (
+    id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    env_id           UUID NOT NULL,
+    account_id       UUID NOT NULL REFERENCES ledger.accounts(id),
+    denomination     TEXT NOT NULL,
+    amount           NUMERIC(28,10) NOT NULL CHECK (amount > 0),
+    term_months      INTEGER NOT NULL CHECK (term_months > 0),
+    -- immediate | straight_line | effective_interest
+    method           TEXT NOT NULL DEFAULT 'immediate'
+        CHECK (method IN ('immediate', 'straight_line', 'effective_interest')),
+    start_date       DATE NOT NULL,
+    -- Periods already released. Updated by the COB run, guarded so a replay
+    -- cannot advance it twice.
+    periods_released INTEGER NOT NULL DEFAULT 0,
+    released_amount  NUMERIC(28,10) NOT NULL DEFAULT 0,
+    status           TEXT NOT NULL DEFAULT 'open'
+        CHECK (status IN ('open', 'fully_released', 'cancelled')),
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_ledger_deferred_fees_open
+    ON ledger.deferred_fees (env_id, account_id) WHERE status = 'open';
+
+ALTER TABLE ledger.deferred_fees ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ledger.deferred_fees FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS deferred_fees_dml ON ledger.deferred_fees;
+CREATE POLICY deferred_fees_dml ON ledger.deferred_fees
+    USING (sentin8_context_initialized() AND env_id = sentin8_current_env_id())
+    WITH CHECK (sentin8_context_initialized() AND env_id = sentin8_current_env_id());
+
+-- One release per (fee, period). This is what makes the run idempotent: a
+-- replay collides rather than releasing the same period twice.
+CREATE TABLE IF NOT EXISTS ledger.deferred_fee_releases (
+    id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    env_id           UUID NOT NULL,
+    deferred_fee_id  UUID NOT NULL REFERENCES ledger.deferred_fees(id),
+    period_no        INTEGER NOT NULL CHECK (period_no > 0),
+    amount           NUMERIC(28,10) NOT NULL CHECK (amount >= 0),
+    released_on      DATE NOT NULL,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (deferred_fee_id, period_no)
+);
+
+ALTER TABLE ledger.deferred_fee_releases ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ledger.deferred_fee_releases FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS deferred_fee_releases_dml ON ledger.deferred_fee_releases;
+CREATE POLICY deferred_fee_releases_dml ON ledger.deferred_fee_releases
+    USING (sentin8_context_initialized() AND env_id = sentin8_current_env_id())
+    WITH CHECK (sentin8_context_initialized() AND env_id = sentin8_current_env_id());
+
+-- ── Withholding tax ───────────────────────────────────────────────────────
+--
+-- Tax the bank collects on a revenue authority's behalf. It is a liability -
+-- *Tax Payable* - not income: the bank never owned it.
+--
+-- Recorded per payment so a remittance report can be produced by jurisdiction
+-- and period, which is what the authority asks for.
+
+CREATE TABLE IF NOT EXISTS ledger.tax_withholdings (
+    id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    env_id           UUID NOT NULL,
+    account_id       UUID NOT NULL REFERENCES ledger.accounts(id),
+    denomination     TEXT NOT NULL,
+    -- The base the tax was computed on, and the tax itself.
+    taxable_base     NUMERIC(28,10) NOT NULL CHECK (taxable_base > 0),
+    amount           NUMERIC(28,10) NOT NULL CHECK (amount > 0),
+    rate             NUMERIC(12,8) NOT NULL CHECK (rate >= 0),
+    jurisdiction     TEXT NOT NULL,
+    -- The tax period the liability belongs to ('YYYY-MM').
+    remittance_period TEXT NOT NULL,
+    remitted_at      TIMESTAMPTZ,
+    posting_id       UUID,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- Idempotency spine: one withholding per account, jurisdiction and period.
+    -- Keying on posting_id would never collide, because the row is written
+    -- before the posting it refers to exists - a replay would then tax twice.
+    UNIQUE (account_id, jurisdiction, remittance_period)
+);
+
+CREATE INDEX IF NOT EXISTS idx_ledger_tax_unremitted
+    ON ledger.tax_withholdings (env_id, jurisdiction) WHERE remitted_at IS NULL;
+
+ALTER TABLE ledger.tax_withholdings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ledger.tax_withholdings FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tax_withholdings_dml ON ledger.tax_withholdings;
+CREATE POLICY tax_withholdings_dml ON ledger.tax_withholdings
+    USING (sentin8_context_initialized() AND env_id = sentin8_current_env_id())
+    WITH CHECK (sentin8_context_initialized() AND env_id = sentin8_current_env_id());
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'bank8_ledger_service') THEN
+        GRANT SELECT, INSERT, UPDATE ON ledger.deferred_fees TO bank8_ledger_service;
+        GRANT SELECT, INSERT ON ledger.deferred_fee_releases TO bank8_ledger_service;
+        GRANT SELECT, INSERT, UPDATE ON ledger.tax_withholdings TO bank8_ledger_service;
     END IF;
 END $$;

@@ -1071,3 +1071,131 @@ async fn replaying_a_batch_does_not_move_the_balance_twice() {
         "a replayed batch must not move the balance"
     );
 }
+
+/// The deferred-fee tables must be tenant-isolated AND carry the idempotency
+/// spine that stops a replay from recognising the same period twice.
+///
+/// Both are asserted as schema facts rather than by exercising the helper: the
+/// guarantee has to survive a code change, and a release booked twice is an
+/// income overstatement that would be very hard to see after the fact.
+#[tokio::test]
+async fn deferred_fee_tables_are_tenant_scoped_and_idempotent() {
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+
+    for table in ["deferred_fees", "deferred_fee_releases"] {
+        let (rls, force_rls, policies): (bool, bool, i64) = sqlx::query_as(
+            r#"SELECT c.relrowsecurity, c.relforcerowsecurity,
+                      (SELECT count(*) FROM pg_policy p WHERE p.polrelid = c.oid)
+                 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = 'ledger' AND c.relname = $1"#,
+        )
+        .bind(table)
+        .fetch_one(&pool)
+        .await
+        .expect("schema probe");
+        assert!(rls, "ledger.{table} must have RLS enabled");
+        assert!(
+            force_rls,
+            "ledger.{table} must FORCE RLS - the owner is not exempt"
+        );
+        assert!(policies > 0, "ledger.{table} must carry a policy");
+    }
+
+    // One release per period per fee. Without this a COB replay - or two
+    // schedules racing - would recognise the same period's fee twice.
+    let unique_on_releases: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM pg_constraint c
+                 JOIN pg_class t ON t.oid = c.conrelid
+                 JOIN pg_namespace n ON n.oid = t.relnamespace
+                WHERE n.nspname = 'ledger' AND t.relname = 'deferred_fee_releases'
+                  AND c.contype = 'u'
+                  AND pg_get_constraintdef(c.oid) LIKE '%deferred_fee_id, period_no%')"#,
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("unique probe");
+    assert!(
+        unique_on_releases,
+        "deferred_fee_releases needs UNIQUE (deferred_fee_id, period_no)"
+    );
+
+    // The liability can only clear if a release can never exceed the fee, which
+    // starts with the fee being a positive amount over a positive term.
+    let checks: i64 = sqlx::query_scalar(
+        r#"SELECT count(*) FROM pg_constraint c
+             JOIN pg_class t ON t.oid = c.conrelid
+             JOIN pg_namespace n ON n.oid = t.relnamespace
+            WHERE n.nspname = 'ledger' AND t.relname = 'deferred_fees'
+              AND c.contype = 'c'"#,
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("check probe");
+    assert!(checks > 0, "ledger.deferred_fees must constrain its inputs");
+}
+
+/// Withholding tax is recorded per account, jurisdiction and period, and that
+/// triple is the idempotency key.
+///
+/// It deliberately does NOT key on `posting_id`: the row is written before the
+/// posting exists, so a NULL-containing key could never collide and a replay
+/// would tax the customer twice. (The same shape of defect once broke AML
+/// filing.) The tax is also a liability, not income, so it is never negative.
+#[tokio::test]
+async fn tax_withholdings_are_scoped_and_keyed_by_period() {
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+
+    let (force_rls, remittance_not_null): (bool, bool) = sqlx::query_as(
+        r#"SELECT c.relforcerowsecurity,
+                  (SELECT a.attnotnull FROM pg_attribute a
+                    WHERE a.attrelid = c.oid AND a.attname = 'remittance_period')
+             FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'ledger' AND c.relname = 'tax_withholdings'"#,
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("schema probe");
+    assert!(force_rls, "ledger.tax_withholdings must FORCE RLS");
+    assert!(
+        remittance_not_null,
+        "remittance_period is part of the idempotency key, so it cannot be NULL"
+    );
+
+    let keyed_by_period: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM pg_constraint c
+                 JOIN pg_class t ON t.oid = c.conrelid
+                 JOIN pg_namespace n ON n.oid = t.relnamespace
+                WHERE n.nspname = 'ledger' AND t.relname = 'tax_withholdings'
+                  AND c.contype = 'u'
+                  AND pg_get_constraintdef(c.oid) LIKE '%jurisdiction, remittance_period%')"#,
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("unique probe");
+    assert!(
+        keyed_by_period,
+        "tax_withholdings needs UNIQUE (account_id, jurisdiction, remittance_period)"
+    );
+
+    // A zero or negative withholding is not a tax; it would be a credit.
+    let positive_only: i64 = sqlx::query_scalar(
+        r#"SELECT count(*) FROM pg_constraint c
+             JOIN pg_class t ON t.oid = c.conrelid
+             JOIN pg_namespace n ON n.oid = t.relnamespace
+            WHERE n.nspname = 'ledger' AND t.relname = 'tax_withholdings'
+              AND c.contype = 'c'"#,
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("check probe");
+    assert!(
+        positive_only > 0,
+        "tax_withholdings must constrain its inputs"
+    );
+}

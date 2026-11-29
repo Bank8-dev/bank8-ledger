@@ -178,6 +178,8 @@ Complete table inventory with purpose and visibility:
 | `account_migrations` / `account_update_batches` | Bulk migration/update staging + bulk-retry | env |
 | `audit_events` | Domain audit trail (actor, action, target) | env |
 | `ledger.outbox` / `ledger.audit_journal` | Producer tables (relay/pusher drained) | FORCE |
+| `deferred_fees` / `deferred_fee_releases` | Fee income received before delivery: the fee, its recognition method and term, and one immutable row per recognised period | FORCE |
+| `tax_withholdings` | Tax deducted from interest paid, held as a liability until remitted - one row per account, jurisdiction and tax period | FORCE |
 
 **Posting lifecycle**:
 
@@ -195,6 +197,53 @@ stateDiagram-v2
 
 **Instruction (async) lifecycle**: `pending → processing → completed |
 failed | cancelled` - terminal states immutable (guarded updates).
+
+**Fee recognition and tax (deferred income, withholding)**:
+
+Two postings that look like fees are deliberately *not* booked as income at the
+moment cash moves, and both are driven by the same COB dispatch as every other
+schedule.
+
+```mermaid
+flowchart LR
+    A[fee charged] -->|cash received| B[(Unearned Fee Income<br/>liability)]
+    B -->|deferred_fee_release<br/>once per period| C[(Fee income)]
+    D[interest paid to customer] -->|withholding_tax| E[(Tax Payable<br/>liability)]
+    E -->|remittance| F[revenue authority]
+```
+
+*Recognition rules*:
+
+- The fee amount, term and method are product data (`Recognition::{Immediate,
+  StraightLine, EffectiveInterest}`). `Immediate` reproduces the previous
+  behaviour exactly, so no existing product changes when it is not configured.
+- `release_for_period` makes the **final** period absorb the rounding residual.
+  Straight-line division alone can leave a cent on the liability forever; the
+  residual makes the releases sum exactly to the fee, so the liability always
+  clears. `remaining_before` uses a residual-free variant internally so that
+  asking "how much is left" cannot recurse.
+- The idempotency spine is the database, not the worker:
+  `UNIQUE (deferred_fee_id, period_no)`. `ON CONFLICT DO NOTHING` returns
+  `rows_affected() == 0` on a replay, and `periods_released` is advanced by a
+  guarded `UPDATE ... WHERE periods_released = $2 - 1`.
+- The release posting is `TRANSFER_OUT` from the unearned liability to fee
+  income: no cash is created, because the cash arrived when the fee was charged.
+
+*Withholding rules*:
+
+- Tax is due when the customer is **paid**, so the base is the sum of settled
+  `INTEREST_APPLICATION` postings credited to the account in the current tax
+  period - read from the ledger rather than recomputed, since the ledger is the
+  record of what was actually paid. (Reading `DEPOSIT` here would tax the
+  customer's own deposits.)
+- The row is written **before** the posting exists, so the key cannot contain
+  `posting_id`: a NULL-bearing unique key never collides, and a replay would tax
+  twice. The key is `(account_id, jurisdiction, remittance_period)`, with
+  `remittance_period` NOT NULL because it is part of that key.
+- Both counterparty accounts are resolved through `CounterpartyKind`, which pairs
+  every internal account with its `SEED_ACCOUNTS` key. A variant with no seeded
+  account would resolve to `None` and the feature would silently do nothing, so
+  the pairing is asserted by test.
 
 ## 4. API Surface
 

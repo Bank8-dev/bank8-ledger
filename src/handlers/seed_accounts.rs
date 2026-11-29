@@ -88,6 +88,13 @@ const SEED_ACCOUNTS: &[(&str, &str)] = &[
         "Overpayment Allowance Fee Income",
         "overpayment_allowance_fee_income",
     ),
+    // Deferred (unearned) fee income: a fee received before the service it pays
+    // for has been delivered. Crediting it to income immediately would recognise
+    // revenue the bank has not earned yet, overstating the current year.
+    ("Unearned Fee Income", "unearned_fee_income"),
+    // Withholding tax collected from a customer and owed to a revenue authority.
+    // A liability, not income: the bank is holding it on someone else's behalf.
+    ("Tax Payable", "tax_payable"),
 ];
 
 /// Default denominations to seed accounts for.

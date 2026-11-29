@@ -81,7 +81,7 @@ impl CompoundingPeriod {
             "daily" => Some(Self::Daily),
             "monthly" => Some(Self::Monthly),
             "quarterly" | "quaterly" => Some(Self::Quarterly),
-            "bi_annual" | "bi_annual" | "biannual" | "semi_annual" => Some(Self::BiAnnual),
+            "bi_annual" | "biannual" | "semi_annual" | "half_yearly" => Some(Self::BiAnnual),
             "annual" | "annually" => Some(Self::Annual),
             _ => None,
         }

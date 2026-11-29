@@ -21,6 +21,7 @@ mod collections;
 mod config;
 #[allow(dead_code)]
 mod cron_client;
+mod deferred_fees;
 mod deposits;
 #[allow(dead_code)]
 mod func_hooks;
@@ -49,6 +50,7 @@ mod registration;
 mod server;
 #[allow(dead_code)]
 mod statements;
+mod tax;
 #[allow(dead_code)]
 mod tenant_snapshot;
 #[allow(dead_code)]

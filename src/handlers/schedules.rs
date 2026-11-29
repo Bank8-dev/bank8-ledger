@@ -1129,6 +1129,157 @@ async fn run_scheduled_work(
                     "status": "calendar_loaded",
                 }));
             }
+            // Deferred fee release (COB): recognise the periods that have
+            // elapsed for every open deferred fee on this account.
+            //
+            // The release moves money from the *Unearned Fee Income* liability
+            // to the product's fee-income account - no new cash, just the
+            // recognition the service period has now earned. Idempotent by the
+            // UNIQUE (deferred_fee_id, period_no) index: a replay collides
+            // rather than releasing the same period twice.
+            "deferred_fee_release" | "fee_recognition" => {
+                // The helper resolves the counterparty that each release needs,
+                // because a release moves the liability into income: it needs
+                // BOTH the unearned-fee and the fee-income account.
+                release_due_deferred_fees(
+                    &state.pool,
+                    env_id,
+                    acc_id,
+                    &denom,
+                    &ctx.product_parameters,
+                    &mut generated,
+                    &mut results,
+                )
+                .await?;
+            }
+            // Withholding tax (COB): compute and record tax on the interest this
+            // account has been paid.
+            //
+            // Tax is due when the customer is paid, not when interest accrues,
+            // so this runs off the settled interest postings for the period
+            // rather than off the accrual. A product with no `withholding_tax`
+            // parameter has no tax, which is the domestic-deposit default.
+            "withholding_tax" | "tax_withholding" => {
+                let rule = crate::tax::parse_rule(&ctx.product_parameters, 2).transpose();
+                match rule {
+                    // No parameter means no tax, which is the domestic default.
+                    Ok(None) => {}
+                    Ok(Some(rule)) => {
+                        rule.validate()
+                            .map_err(|e| format!("withholding_tax on {acc_id}: {e}"))?;
+
+                        // The base is the interest actually PAID to the
+                        // customer this period, read from the ledger. Interest
+                        // reaches the customer as INTEREST_APPLICATION credited
+                        // to the account - reading DEPOSIT here would tax the
+                        // customer's own deposits.
+                        let interest_paid: Decimal = sqlx::query_scalar(
+                            r#"SELECT COALESCE(SUM(amount), 0) FROM posting_instructions
+                                WHERE env_id = $1 AND credit_account = $2
+                                  AND instruction_type = 'INTEREST_APPLICATION'
+                                  AND status = 'settled'
+                                  AND value_timestamp >= date_trunc('month', CURRENT_DATE)"#,
+                        )
+                        .bind(env_id)
+                        .bind(acc_id)
+                        .fetch_one(&state.pool)
+                        .await
+                        .map_err(|e| format!("interest base for {acc_id}: {e}"))?;
+
+                        match rule.withhold(interest_paid, Decimal::ZERO) {
+                            Ok(Some(w)) if !w.is_zero() => {
+                                // The withholding period is the tax period the
+                                // liability belongs to: one per month.
+                                let period: String = sqlx::query_scalar(
+                                    "SELECT to_char(date_trunc('month', CURRENT_DATE), 'YYYY-MM')",
+                                )
+                                .fetch_one(&state.pool)
+                                .await
+                                .map_err(|e| format!("tax period: {e}"))?;
+
+                                // The tax is only *recorded* here; it becomes a
+                                // real liability when the posting below settles,
+                                // which is what the posting is for. Recording
+                                // without a posting would understate both the
+                                // tax payable and the customer's deduction.
+                                let tax_account = resolve_counterparty(
+                                    &state.pool,
+                                    env_id,
+                                    CounterpartyKind::TaxPayable,
+                                    &ctx.product_parameters,
+                                    &denom,
+                                )
+                                .await;
+                                match tax_account {
+                                    Some(tax_account) if tax_account != acc_id => {
+                                        generated.push(crate::types::PostingInstructionV2 {
+                                            instruction_type: "WITHDRAWAL".into(),
+                                            debit_account: acc_id,
+                                            credit_account: tax_account,
+                                            debit_address: "DEFAULT".into(),
+                                            credit_address: "DEFAULT".into(),
+                                            amount: w.amount.to_string(),
+                                            denomination: denom.clone(),
+                                            value_timestamp: None,
+                                            booking_timestamp: None,
+                                            client_transaction_id: None,
+                                            description: Some(format!(
+                                                "withholding tax {} on interest",
+                                                w.jurisdiction
+                                            )),
+                                        });
+
+                                        // The idempotency spine is
+                                        // (account, jurisdiction, period), not
+                                        // an after-the-fact posting id: the row
+                                        // is written before the posting exists,
+                                        // so a posting-id key could never
+                                        // collide and a replay would double-tax.
+                                        sqlx::query(
+                                            r#"INSERT INTO tax_withholdings
+                                                 (env_id, account_id, denomination, taxable_base,
+                                                  amount, rate, jurisdiction, remittance_period)
+                                               VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                                               ON CONFLICT (account_id, jurisdiction, remittance_period)
+                                               DO NOTHING"#,
+                                        )
+                                        .bind(env_id)
+                                        .bind(acc_id)
+                                        .bind(&denom)
+                                        .bind(w.base)
+                                        .bind(w.amount)
+                                        .bind(rule.rate)
+                                        .bind(&w.jurisdiction)
+                                        .bind(&period)
+                                        .execute(&state.pool)
+                                        .await
+                                        .map_err(|e| format!("record withholding {acc_id}: {e}"))?;
+
+                                        results.push(serde_json::json!({
+                                            "account_id": acc_id,
+                                            "withheld": w.amount.to_string(),
+                                            "net": w.net.to_string(),
+                                            "jurisdiction": w.jurisdiction,
+                                            "remittance_period": period,
+                                        }));
+                                    }
+                                    _ => {
+                                        results.push(serde_json::json!({
+                                            "account_id": acc_id,
+                                            "withheld": w.amount.to_string(),
+                                            "posted": false,
+                                            "reason": "no tax_payable counterparty account (seed the ledger or configure tax_payable_account)",
+                                        }));
+                                    }
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(e) => return Err(format!("withholding on {acc_id}: {e}")),
+                        }
+                    }
+                    Err(e) => return Err(format!("withholding_tax on {acc_id}: {e}")),
+                }
+            }
             other => {
                 results.push(serde_json::json!({ "schedule_type": other, "status": "unknown_schedule_type" }));
             }
@@ -1474,7 +1625,10 @@ pub(crate) enum CounterpartyKind {
     InactivityFeeIncome,
     MinimumBalanceFeeIncome,
     InterestPaid,
-    AccruedInterestPayable,
+    /// Fees received before the service is delivered (a liability).
+    UnearnedFeeIncome,
+    /// Tax collected on a revenue authority's behalf (a liability).
+    TaxPayable,
 }
 
 impl CounterpartyKind {
@@ -1485,7 +1639,8 @@ impl CounterpartyKind {
             Self::InactivityFeeIncome => "inactivity_fee_income",
             Self::MinimumBalanceFeeIncome => "minimum_balance_fee_income",
             Self::InterestPaid => "interest_paid",
-            Self::AccruedInterestPayable => "accrued_interest_payable",
+            Self::UnearnedFeeIncome => "unearned_fee_income",
+            Self::TaxPayable => "tax_payable",
         }
     }
 
@@ -1498,7 +1653,8 @@ impl CounterpartyKind {
             Self::InactivityFeeIncome => "inactivity_fee_income_account",
             Self::MinimumBalanceFeeIncome => "minimum_balance_fee_income_account",
             Self::InterestPaid => "interest_paid_account",
-            Self::AccruedInterestPayable => "accrued_interest_payable_account",
+            Self::UnearnedFeeIncome => "unearned_fee_income_account",
+            Self::TaxPayable => "tax_payable_account",
         }
     }
 }
@@ -1881,10 +2037,14 @@ mod schedule_tests {
             "minimum_balance_fee_income"
         );
         assert_eq!(CounterpartyKind::InterestPaid.seeded_key(), "interest_paid");
+        // The two liability accounts deferral and tax need. If either is not in
+        // SEED_ACCOUNTS the resolver returns None and the feature silently does
+        // nothing - which is why this pairing is asserted rather than assumed.
         assert_eq!(
-            CounterpartyKind::AccruedInterestPayable.seeded_key(),
-            "accrued_interest_payable"
+            CounterpartyKind::UnearnedFeeIncome.seeded_key(),
+            "unearned_fee_income"
         );
+        assert_eq!(CounterpartyKind::TaxPayable.seeded_key(), "tax_payable");
     }
 
     /// Configured parameter keys match the admin product-parameter catalogue,
@@ -1908,8 +2068,12 @@ mod schedule_tests {
             "interest_paid_account"
         );
         assert_eq!(
-            CounterpartyKind::AccruedInterestPayable.parameter_key(),
-            "accrued_interest_payable_account"
+            CounterpartyKind::UnearnedFeeIncome.parameter_key(),
+            "unearned_fee_income_account"
+        );
+        assert_eq!(
+            CounterpartyKind::TaxPayable.parameter_key(),
+            "tax_payable_account"
         );
     }
 
@@ -2050,4 +2214,152 @@ async fn current_committed_balance(
     .await
     .map_err(|e| format!("balance {account_id}: {e}"))?;
     Ok(balance.unwrap_or(Decimal::ZERO))
+}
+
+/// Release every deferred-fee period that has elapsed for one account.
+///
+/// The release is the recognition side of a fee already received: money moves
+/// from the *Unearned Fee Income* liability to the fee-income account, so no new
+/// cash is created - only the portion of the service period that has now been
+/// delivered becomes income.
+///
+/// Idempotency comes from the table, not from this function: the
+/// `UNIQUE (deferred_fee_id, period_no)` index means a replay collides and the
+/// period is not released twice. `periods_released` is advanced with a guarded
+/// UPDATE for the same reason.
+async fn release_due_deferred_fees(
+    pool: &sqlx::PgPool,
+    env_id: Uuid,
+    account_id: Uuid,
+    denomination: &str,
+    product_parameters: &serde_json::Value,
+    generated: &mut Vec<crate::types::PostingInstructionV2>,
+    results: &mut Vec<serde_json::Value>,
+) -> Result<(), String> {
+    use sqlx::Row as _;
+
+    // Elapsed whole months since the fee started, derived from the row's own
+    // start date - not from the caller's account-inactivity counter, which
+    // measures something else entirely.
+    let rows = sqlx::query(
+        r#"SELECT id, amount, term_months, method, periods_released,
+                  released_amount,
+                  GREATEST(0, (DATE_PART('year', CURRENT_DATE) - DATE_PART('year', start_date)) * 12
+                            + (DATE_PART('month', CURRENT_DATE) - DATE_PART('month', start_date)))::INT AS months_elapsed
+             FROM deferred_fees
+            WHERE env_id = $1 AND account_id = $2 AND status = 'open'"#,
+    )
+    .bind(env_id)
+    .bind(account_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| format!("load deferred fees for {account_id}: {e}"))?;
+
+    for row in rows {
+        let id: Uuid = row.get("id");
+        let amount: Decimal = row.get("amount");
+        let term_months: i32 = row.get("term_months");
+        let method_raw: String = row.get("method");
+        let periods_released: i32 = row.get("periods_released");
+        let months_elapsed: i32 = row.get("months_elapsed");
+
+        let method = crate::deferred_fees::Recognition::parse(&method_raw).ok_or_else(|| {
+            format!("deferred fee {id} has an unknown recognition method {method_raw:?}")
+        })?;
+        let fee = crate::deferred_fees::DeferredFee {
+            amount,
+            term_months,
+            method,
+            scale: 2,
+        };
+        fee.validate()
+            .map_err(|e| format!("deferred fee {id}: {e}"))?;
+
+        // How many periods are now due, capped at the term.
+        let target = months_elapsed.clamp(0, term_months);
+        for period in (periods_released + 1)..=target {
+            let release = fee
+                .release_for_period(period)
+                .map_err(|e| format!("deferred fee {id} period {period}: {e}"))?;
+            if release.is_zero() {
+                continue;
+            }
+
+            // Collide rather than double-release on a replay.
+            let inserted = sqlx::query(
+                r#"INSERT INTO deferred_fee_releases
+                     (env_id, deferred_fee_id, period_no, amount, released_on)
+                   VALUES ($1, $2, $3, $4, CURRENT_DATE)
+                   ON CONFLICT (deferred_fee_id, period_no) DO NOTHING"#,
+            )
+            .bind(env_id)
+            .bind(id)
+            .bind(period)
+            .bind(release)
+            .execute(pool)
+            .await
+            .map_err(|e| format!("record deferred release {id}/{period}: {e}"))?
+            .rows_affected();
+
+            if inserted == 0 {
+                continue;
+            }
+
+            // The recognition posting: liability down, fee income up.
+            let unearned = resolve_counterparty(
+                pool,
+                env_id,
+                CounterpartyKind::UnearnedFeeIncome,
+                product_parameters,
+                denomination,
+            )
+            .await;
+            let income = resolve_counterparty(
+                pool,
+                env_id,
+                CounterpartyKind::MaintenanceFeeIncome,
+                product_parameters,
+                denomination,
+            )
+            .await;
+            if let (Some(unearned), Some(income)) = (unearned, income) {
+                generated.push(crate::types::PostingInstructionV2 {
+                    instruction_type: "TRANSFER_OUT".into(),
+                    debit_account: unearned,
+                    credit_account: income,
+                    debit_address: "DEFAULT".into(),
+                    credit_address: "DEFAULT".into(),
+                    amount: release.to_string(),
+                    denomination: denomination.to_string(),
+                    value_timestamp: None,
+                    booking_timestamp: None,
+                    client_transaction_id: None,
+                    description: Some(format!("deferred fee recognition period {period}")),
+                });
+            }
+
+            let newly_released = periods_released.max(period);
+            let _ = sqlx::query(
+                r#"UPDATE deferred_fees
+                      SET periods_released = $2,
+                          released_amount = released_amount + $3,
+                          status = CASE WHEN $2 >= term_months THEN 'fully_released' ELSE status END,
+                          updated_at = now()
+                    WHERE id = $1 AND env_id = $4 AND periods_released = $2 - 1"#,
+            )
+            .bind(id)
+            .bind(newly_released)
+            .bind(release)
+            .bind(env_id)
+            .execute(pool)
+            .await;
+
+            results.push(serde_json::json!({
+                "deferred_fee_id": id,
+                "period": period,
+                "released": release.to_string(),
+            }));
+        }
+    }
+    Ok(())
 }

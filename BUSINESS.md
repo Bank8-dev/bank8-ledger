@@ -259,12 +259,16 @@ read time - they can never go stale:
 | Capability | Business rule |
 |---|---|
 | Scheduled postings | Due schedules generate posting batches with double-entry validation, submitted through the same engine as `POST /v1/postings` |
-| Concrete schedule families | `interest_accrual` (daily accrual, tiered rates), `interest_application` (credits accrued interest), `fee_application` (maintenance + inactivity + minimum-balance fees in one batch), `dormancy` (sets the `ACCOUNT_DORMANT` flag after the threshold), `statement`/`statement_generation` (period documents to Storage), `maturity_processing`/`closure` (closure interest with forfeiture) |
+| Concrete schedule families | `interest_accrual` (daily accrual, tiered rates), `interest_application` (credits accrued interest), `fee_application` (maintenance + inactivity + minimum-balance fees in one batch), `dormancy` (sets the `ACCOUNT_DORMANT` flag after the threshold), `statement`/`statement_generation` (period documents to Storage), `maturity_processing`/`closure` (closure interest with forfeiture), `deferred_fee_release` (recognises fee income over the service period), `withholding_tax` (deducts tax from interest paid and records the liability), `arrears_ageing`/`npa_classification` (classifies delinquency), `apply_holidays_to_loans` (moves a scheduled date off a holiday) |
 | Scope | A schedule targets one account or the whole environment (all active customer accounts, capped per run) |
 | Schedule-retry safety | Every generated batch carries an idempotency key derived from schedule + UTC date - a Cron retry on the same day can never double-apply a fee or interest |
 | Job log | Every generated batch/job is logged with status; failed jobs are individually retried or batch-republished |
 | Local DLQ | A dead-letter queue captures failed scheduled work for manual review and replay |
 | Timing delegated | When a schedule runs is decided by Sentin8:Cron; what runs is the ledger's contract |
+| Fee income recognition | A fee charged before the service is delivered is not income yet. It is held as the *Unearned Fee Income* liability and released into fee income over the service period - straight-line by default, or by the effective-interest method - so a statement period is never credited with a whole year's fee for one month's service |
+| Recognition is idempotent | Each recognised period is one immutable row, unique per fee and period. A Cron retry, a raced schedule, or a manual replay collides instead of releasing the same period twice, and the final period absorbs the rounding residual so the releases sum exactly to the fee and the liability always clears |
+| Withholding tax | Where a jurisdiction taxes interest, the tax is deducted when the customer is **paid** (not when interest accrues) and held as the *Tax Payable* liability, one row per account, jurisdiction and tax period. A product with no withholding rule applies no tax, which is the domestic-deposit default |
+| Tax is a liability, not income | The withholding is never recognised as revenue: it belongs to the revenue authority until remitted, so withholding an amount and treating it as income would overstate profit and understate the amount owed |
 
 ### 3.9 Statements
 

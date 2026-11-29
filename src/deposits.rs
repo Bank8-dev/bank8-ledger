@@ -259,8 +259,9 @@ impl TermDeposit {
     /// Returns the amount deducted from the payout. The penalty is computed
     /// against interest earned to the break date, not the full-term interest -
     /// a customer who breaks at month 3 does not forfeit interest they had not
-    /// yet earned.
-    pub fn pre_closure_penalty(&self, months_held: i32, simple: bool) -> Decimal {
+    /// yet earned. Breaking before maturity always settles on simple interest,
+    /// because there is no agreed term left to compound over.
+    pub fn pre_closure_penalty(&self, months_held: i32) -> Decimal {
         if months_held < 0 {
             return Decimal::ZERO;
         }
@@ -289,13 +290,13 @@ impl TermDeposit {
     }
 
     /// The payout if the deposit is broken after `months_held`.
-    pub fn pre_closure_value(&self, months_held: i32, simple: bool) -> Decimal {
+    pub fn pre_closure_value(&self, months_held: i32) -> Decimal {
         let held_years = Decimal::from(months_held.max(0)) / Decimal::from(12);
         let interest_earned = round_to(
             self.total_committed() * self.annual_rate * held_years,
             self.scale,
         );
-        let penalty = self.pre_closure_penalty(months_held, simple);
+        let penalty = self.pre_closure_penalty(months_held);
         // Never below zero: a penalty cannot turn a deposit into a debt.
         (self.total_committed() + interest_earned - penalty).max(Decimal::ZERO)
     }
@@ -483,7 +484,7 @@ mod tests {
     fn no_penalty_means_the_full_earned_value() {
         let t = fixed("10000", 12, "0.05");
         // Broken at month 6: 10000 * 5% * 0.5 = 250 interest, no penalty.
-        assert_eq!(t.pre_closure_value(6, true), d("10250.00"));
+        assert_eq!(t.pre_closure_value(6), d("10250.00"));
     }
 
     #[test]
@@ -491,9 +492,9 @@ mod tests {
         let mut t = fixed("10000", 12, "0.05");
         t.penalty = PreClosurePenalty::DaysOfInterest(30);
         // 10000 * 5% / 365 * 30 = 41.10 (rounded).
-        let penalty = t.pre_closure_penalty(6, true);
+        let penalty = t.pre_closure_penalty(6);
         assert_eq!(penalty, d("41.10"));
-        assert_eq!(t.pre_closure_value(6, true), d("10208.90"));
+        assert_eq!(t.pre_closure_value(6), d("10208.90"));
     }
 
     #[test]
@@ -501,8 +502,8 @@ mod tests {
         let mut t = fixed("10000", 12, "0.05");
         t.penalty = PreClosurePenalty::PercentOfInterest(d("50"));
         // Earned at month 6 is 250; half forfeited = 125.
-        assert_eq!(t.pre_closure_penalty(6, true), d("125.00"));
-        assert_eq!(t.pre_closure_value(6, true), d("10125.00"));
+        assert_eq!(t.pre_closure_penalty(6), d("125.00"));
+        assert_eq!(t.pre_closure_value(6), d("10125.00"));
     }
 
     #[test]
@@ -510,8 +511,8 @@ mod tests {
         let mut t = fixed("10000", 12, "0.05");
         t.penalty = PreClosurePenalty::PercentOfPrincipal(d("2"));
         // 2% of 10000 = 200, against 250 earned at month 6.
-        assert_eq!(t.pre_closure_penalty(6, true), d("200.00"));
-        assert_eq!(t.pre_closure_value(6, true), d("10050.00"));
+        assert_eq!(t.pre_closure_penalty(6), d("200.00"));
+        assert_eq!(t.pre_closure_value(6), d("10050.00"));
     }
 
     #[test]
@@ -520,7 +521,7 @@ mod tests {
         t.penalty = PreClosurePenalty::PercentOfPrincipal(d("500"));
         // A 500% penalty is nonsense, but settlement must not produce a debt.
         assert_eq!(
-            t.pre_closure_value(1, true),
+            t.pre_closure_value(1),
             Decimal::ZERO,
             "a broken deposit returns a floor of zero, never a negative payout"
         );
@@ -529,7 +530,7 @@ mod tests {
     #[test]
     fn breaking_immediately_earns_nothing() {
         let t = fixed("10000", 12, "0.05");
-        assert_eq!(t.pre_closure_value(0, true), d("10000.00"));
+        assert_eq!(t.pre_closure_value(0), d("10000.00"));
     }
 
     #[test]
@@ -538,7 +539,7 @@ mod tests {
         let mut t = fixed("10000", 12, "0.05");
         t.penalty = PreClosurePenalty::PercentOfInterest(d("100"));
         // Earned at month 3 = 125; a 100% penalty forfeits 125, not 500.
-        assert_eq!(t.pre_closure_penalty(3, true), d("125.00"));
-        assert_eq!(t.pre_closure_value(3, true), d("10000.00"));
+        assert_eq!(t.pre_closure_penalty(3), d("125.00"));
+        assert_eq!(t.pre_closure_value(3), d("10000.00"));
     }
 }
