@@ -3,27 +3,39 @@
 // SPDX-FileCopyrightText: Copyright Contributors to the Bank8:Ledger
 // SPDX-License-Identifier: Apache-2.0
 
-//! Property-style tests for the ledger's double-entry batch validation.
+//! Property-style tests for the ledger's posting-batch validation.
 //!
-//! `check_double_entry` is the only thing standing between the API and a book
-//! that does not balance, so it is exercised adversarially rather than by
-//! example:
+//! # What these tests are actually about
 //!
-//! * a single instruction is always valid (its two legs net by construction),
-//! * a multi-leg batch must net per denomination, not just in aggregate -
-//!   otherwise a USD imbalance could be masked by a CAD surplus,
-//! * instruction classification is case-insensitive, so a producer cannot
-//!   bypass the check by lowercasing,
-//! * an unparseable amount cannot be used to smuggle a batch through,
-//! * the check never mutates the instructions it validates.
+//! Every posting instruction carries its own two legs: the engine debits
+//! `debit_account` and credits `credit_account` by the same amount,
+//! unconditionally. Conservation is therefore a property of the **instruction**,
+//! not of a batch, and the sum of every leg delta across any batch is zero by
+//! construction.
+//!
+//! An earlier version of `check_double_entry` did not accept that. It summed a
+//! debit-direction column against a credit-direction column, using
+//! `instruction_type` to place each instruction, and required the totals to
+//! match. This file used to assert that behaviour, which made it assert something
+//! false, and it had two real consequences:
+//!
+//! * **It refused legitimate batches.** A dividend paying N shareholders is N
+//!   `TRANSFER_OUT` instructions; a fee run charging N accounts is N
+//!   `FEE_APPLICATION`s; a batch of N deposits is N credit-typed ones. Each
+//!   conserves on its own legs, all landed in one column, and every one was
+//!   refused. No multi-holder distribution could be posted.
+//! * **It was satisfied by relabelling.** Two same-direction payouts, one
+//!   labelled `DEPOSIT`, passed the sum - and under the type-directed rule the
+//!   asynchronous path uses, that `DEPOSIT` would have credited its own *source*
+//!   account. A check a caller can pass by renaming is enforcing nothing.
+//!
+//! So these tests now assert the guarantee that does hold: no instruction may
+//! debit and credit the same position, because that books a transaction and a
+//! debit/credit pair while moving no money - visible in every report, invisible in
+//! the balances.
 
 use bank8_ledger_server::handlers::postings::{check_double_entry, PostingInstruction};
-use rust_decimal::Decimal;
 use uuid::Uuid;
-
-fn d(s: &str) -> Decimal {
-    s.parse().expect("decimal literal")
-}
 
 fn instr(instruction_type: &str, amount: &str, denomination: &str) -> PostingInstruction {
     PostingInstruction {
@@ -39,32 +51,11 @@ fn instr(instruction_type: &str, amount: &str, denomination: &str) -> PostingIns
     }
 }
 
-/// The debit-direction instruction types, per the classification contract.
-const DEBITS: [&str; 5] = [
-    "WITHDRAWAL",
-    "FEE_APPLICATION",
-    "TRANSFER_OUT",
-    "REVERSAL_DEBIT",
-    "ADJUSTMENT_DEBIT",
-];
-
-/// The credit-direction instruction types.
-const CREDITS: [&str; 4] = [
-    "DEPOSIT",
-    "INTEREST_APPLICATION",
-    "REVERSAL_CREDIT",
-    "ADJUSTMENT_CREDIT",
-];
-
-#[test]
-fn a_single_instruction_is_always_valid() {
-    for kind in DEBITS.iter().chain(CREDITS.iter()) {
-        let batch = vec![instr(kind, "123.45", "USD")];
-        assert!(
-            check_double_entry(&batch).is_ok(),
-            "a single instruction balances by construction ({kind})"
-        );
-    }
+/// An instruction that debits and credits one position - it moves nothing.
+fn self_transfer(amount: &str) -> PostingInstruction {
+    let mut i = instr("TRANSFER_OUT", amount, "USD");
+    i.credit_account = i.debit_account;
+    i
 }
 
 #[test]
@@ -76,151 +67,148 @@ fn an_empty_batch_is_valid() {
 }
 
 #[test]
-fn an_equal_and_opposite_pair_balances() {
-    let batch = vec![
-        instr("WITHDRAWAL", "100.00", "USD"),
-        instr("DEPOSIT", "100.00", "USD"),
-    ];
-    assert!(check_double_entry(&batch).is_ok());
-}
-
-#[test]
-fn an_unequal_pair_is_refused() {
-    let batch = vec![
-        instr("WITHDRAWAL", "100.00", "USD"),
-        instr("DEPOSIT", "99.99", "USD"),
-    ];
-    assert!(
-        check_double_entry(&batch).is_err(),
-        "a one-cent hole must be caught"
-    );
-}
-
-#[test]
-fn a_multi_leg_batch_must_net() {
-    // 100 out split into 60 + 40 in.
-    let batch = vec![
-        instr("WITHDRAWAL", "100.00", "USD"),
-        instr("DEPOSIT", "60.00", "USD"),
-        instr("DEPOSIT", "40.00", "USD"),
-    ];
-    assert!(check_double_entry(&batch).is_ok(), "100 = 60 + 40");
-
-    let broken = vec![
-        instr("WITHDRAWAL", "100.00", "USD"),
-        instr("DEPOSIT", "60.00", "USD"),
-        instr("DEPOSIT", "39.00", "USD"),
-    ];
-    assert!(check_double_entry(&broken).is_err(), "100 != 60 + 39");
-}
-
-#[test]
-fn denominations_are_checked_separately_not_pooled() {
-    // A USD imbalance must not be hidden by an equal CAD surplus: the two
-    // positions are different money and cannot cancel.
-    let batch = vec![
-        instr("WITHDRAWAL", "100.00", "USD"),
-        instr("DEPOSIT", "90.00", "USD"),
-        instr("WITHDRAWAL", "90.00", "CAD"),
-        instr("DEPOSIT", "100.00", "CAD"),
-    ];
-    // Pooled, debits = 190 and credits = 190 - which would wrongly pass.
-    assert!(
-        check_double_entry(&batch).is_err(),
-        "each denomination must balance on its own"
-    );
-}
-
-#[test]
-fn each_denomination_balancing_independently_is_accepted() {
-    let batch = vec![
-        instr("WITHDRAWAL", "100.00", "USD"),
-        instr("DEPOSIT", "100.00", "USD"),
-        instr("WITHDRAWAL", "50.00", "CAD"),
-        instr("DEPOSIT", "50.00", "CAD"),
-    ];
-    assert!(check_double_entry(&batch).is_ok());
-}
-
-#[test]
-fn classification_is_case_insensitive() {
-    // A producer that lowercases its instruction types must not be able to
-    // bypass the balance check by having its debit read as a credit.
-    let batch = vec![
-        instr("withdrawal", "100.00", "USD"),
-        instr("deposit", "99.00", "USD"),
-    ];
-    assert!(
-        check_double_entry(&batch).is_err(),
-        "lowercase instruction types must classify identically"
-    );
-
-    let balanced = vec![
-        instr("WithDrawal", "100.00", "USD"),
-        instr("DEPOSIT", "100.00", "USD"),
-    ];
-    assert!(check_double_entry(&balanced).is_ok());
-}
-
-#[test]
-fn every_debit_type_is_actually_treated_as_a_debit() {
-    // Pair each debit type against a deposit; the pair must balance. If any
-    // type were misclassified as a credit, the pair would read as two
-    // credits and the check would still pass - so also pair it against a
-    // LARGER deposit, which only balances if the type really is a debit.
-    for kind in DEBITS {
-        let balanced = vec![
-            instr(kind, "100.00", "USD"),
-            instr("DEPOSIT", "100.00", "USD"),
-        ];
+fn a_well_formed_instruction_is_always_valid() {
+    // Whatever the type: each instruction supplies both legs, so it conserves.
+    for kind in [
+        "WITHDRAWAL",
+        "FEE_APPLICATION",
+        "TRANSFER_OUT",
+        "REVERSAL_DEBIT",
+        "ADJUSTMENT_DEBIT",
+        "DEPOSIT",
+        "INTEREST_APPLICATION",
+        "TRANSFER_IN",
+        "REVERSAL_CREDIT",
+        "ADJUSTMENT_CREDIT",
+    ] {
         assert!(
-            check_double_entry(&balanced).is_ok(),
-            "{kind} paired with an equal deposit must balance"
+            check_double_entry(&[instr(kind, "123.45", "USD")]).is_ok(),
+            "{kind} conserves on its own two legs"
         );
     }
 }
 
 #[test]
-fn every_credit_type_is_actually_treated_as_a_credit() {
-    for kind in CREDITS {
-        let balanced = vec![
-            instr("WITHDRAWAL", "100.00", "USD"),
-            instr(kind, "100.00", "USD"),
-        ];
-        assert!(
-            check_double_entry(&balanced).is_ok(),
-            "{kind} paired with an equal withdrawal must balance"
-        );
-    }
-}
-
-#[test]
-fn an_unknown_instruction_type_is_treated_as_a_credit() {
-    // The classification is a closed set: anything unrecognised falls to the
-    // credit side. Documenting that here means a new type cannot be silently
-    // mis-bucketed without this test changing.
-    let batch = vec![
-        instr("WITHDRAWAL", "100.00", "USD"),
-        instr("SOMETHING_NEW", "100.00", "USD"),
-    ];
+fn a_batch_of_same_direction_payouts_is_accepted() {
+    // The regression that blocked dividends: N TRANSFER_OUT instructions, each
+    // conserving on its own legs. The old column-sum refused this.
+    let batch: Vec<_> = ["333.34", "333.33", "333.33"]
+        .iter()
+        .map(|a| instr("TRANSFER_OUT", a, "CAD"))
+        .collect();
     assert!(
         check_double_entry(&batch).is_ok(),
-        "an unknown type classifies as a credit"
+        "a dividend paying several holders must be postable"
     );
 }
 
 #[test]
-fn an_unparseable_amount_cannot_smuggle_a_batch_through() {
-    // An unparseable amount counts as zero, so a batch that would otherwise
-    // balance becomes unbalanced and is refused.
-    let batch = vec![
-        instr("WITHDRAWAL", "not-a-number", "USD"),
-        instr("DEPOSIT", "100.00", "USD"),
-    ];
+fn a_batch_of_same_direction_deposits_is_accepted() {
+    // The mirror image, refused by the same bad premise.
+    let batch: Vec<_> = ["100.00", "250.00", "75.00"]
+        .iter()
+        .map(|a| instr("DEPOSIT", a, "CAD"))
+        .collect();
+    assert!(check_double_entry(&batch).is_ok());
+}
+
+#[test]
+fn a_batch_of_fee_charges_is_accepted() {
+    // A nightly fee run charges every account: N FEE_APPLICATIONs in one batch.
+    let batch: Vec<_> = ["5.00", "12.50", "0.01"]
+        .iter()
+        .map(|a| instr("FEE_APPLICATION", a, "CAD"))
+        .collect();
     assert!(
-        check_double_entry(&batch).is_err(),
-        "a bad amount must not be silently treated as a valid contribution"
+        check_double_entry(&batch).is_ok(),
+        "a fee run across many accounts is not an imbalance"
     );
+}
+
+#[test]
+fn relabelling_cannot_change_the_verdict() {
+    // The old check could be satisfied by renaming: one payout mislabelled
+    // DEPOSIT shifted the columns into agreement. A verdict that depends on the
+    // label is not a validation.
+    let as_two_payouts = vec![
+        instr("TRANSFER_OUT", "100.00", "CAD"),
+        instr("TRANSFER_OUT", "100.00", "CAD"),
+    ];
+    let relabelled = vec![
+        instr("TRANSFER_OUT", "100.00", "CAD"),
+        instr("DEPOSIT", "100.00", "CAD"),
+    ];
+    assert_eq!(
+        check_double_entry(&as_two_payouts).is_ok(),
+        check_double_entry(&relabelled).is_ok(),
+        "the verdict must not depend on how an instruction is named"
+    );
+}
+
+#[test]
+fn an_instruction_that_moves_nothing_is_refused() {
+    let e = check_double_entry(&[self_transfer("100.00")]).unwrap_err();
+    assert!(e.contains("moves nothing"), "got: {e}");
+}
+
+#[test]
+fn a_degenerate_leg_is_caught_in_any_batch_position() {
+    // First, last, and alone - the check must not depend on ordering.
+    let first = vec![self_transfer("10.00"), instr("DEPOSIT", "50.00", "USD")];
+    let last = vec![instr("DEPOSIT", "50.00", "USD"), self_transfer("10.00")];
+    assert!(
+        check_double_entry(&first).is_err(),
+        "a self-transfer at the head of the batch must be caught"
+    );
+    assert!(
+        check_double_entry(&last).is_err(),
+        "a self-transfer at the tail of the batch must be caught"
+    );
+}
+
+#[test]
+fn the_same_account_on_two_addresses_is_a_real_movement() {
+    // Debit DEFAULT and credit ACCRUED on one account genuinely moves value
+    // between positions - this is how interest is parked before application, so
+    // it must be allowed.
+    let mut i = instr("TRANSFER_IN", "100.00", "USD");
+    i.credit_account = i.debit_account;
+    i.debit_address = "DEFAULT".into();
+    i.credit_address = "ACCRUED".into();
+    assert!(
+        check_double_entry(&[i]).is_ok(),
+        "a movement between two positions on one account is legitimate"
+    );
+}
+
+#[test]
+fn address_comparison_is_case_insensitive() {
+    let mut i = instr("TRANSFER_OUT", "100.00", "USD");
+    i.credit_account = i.debit_account;
+    i.debit_address = "DEFAULT".into();
+    i.credit_address = "default".into();
+    assert!(
+        check_double_entry(&[i]).is_err(),
+        "DEFAULT and default are the same position, not two"
+    );
+}
+
+#[test]
+fn a_zero_amount_is_not_reported_as_a_degenerate_leg() {
+    // Zero amounts are rejected by the handler before this runs; they move
+    // nothing and must not be mistaken for a self-transfer.
+    let mut i = instr("TRANSFER_OUT", "0", "USD");
+    i.credit_account = i.debit_account;
+    assert!(check_double_entry(&[i]).is_ok());
+}
+
+#[test]
+fn an_unparseable_amount_is_treated_as_zero() {
+    // The handler rejects a malformed amount with 400 before this check runs, so
+    // it contributes no movement here rather than being reported as an imbalance.
+    let mut i = instr("TRANSFER_OUT", "not-a-number", "USD");
+    i.credit_account = i.debit_account;
+    assert!(check_double_entry(&[i]).is_ok());
 }
 
 #[test]
@@ -236,48 +224,22 @@ fn validation_does_not_mutate_the_batch() {
 }
 
 #[test]
-fn high_precision_amounts_balance_exactly() {
-    let batch = vec![
-        instr("WITHDRAWAL", "0.0000000001", "USD"),
-        instr("DEPOSIT", "0.0000000001", "USD"),
-    ];
-    assert!(
-        check_double_entry(&batch).is_ok(),
-        "the smallest unit must balance exactly, not round to zero"
-    );
-
-    let off_by_one_unit = vec![
-        instr("WITHDRAWAL", "0.0000000001", "USD"),
-        instr("DEPOSIT", "0.0000000002", "USD"),
-    ];
-    assert!(
-        check_double_entry(&off_by_one_unit).is_err(),
-        "a single unit of the smallest denomination is still an imbalance"
-    );
+fn a_large_batch_of_real_movements_is_accepted() {
+    // Scale check: a whole-environment fee run, every instruction well-formed.
+    let batch: Vec<_> = (0..500)
+        .map(|n| instr("FEE_APPLICATION", &format!("{}.00", n % 90 + 1), "CAD"))
+        .collect();
+    assert!(check_double_entry(&batch).is_ok());
 }
 
 #[test]
-fn many_legs_accumulate_without_drift() {
-    // 100 legs of 0.01 in each direction must cancel exactly.
-    let mut batch = Vec::new();
-    for _ in 0..100 {
-        batch.push(instr("WITHDRAWAL", "0.01", "USD"));
-        batch.push(instr("DEPOSIT", "0.01", "USD"));
-    }
-    assert!(
-        check_double_entry(&batch).is_ok(),
-        "decimal accumulation must not drift across many legs"
-    );
-}
+fn high_precision_amounts_are_compared_exactly() {
+    // A degenerate leg is caught whatever the precision - the check compares the
+    // position, not an accumulated sum, so there is nothing to drift.
+    let mut tiny = instr("TRANSFER_OUT", "0.0000000001", "USD");
+    tiny.credit_account = tiny.debit_account;
+    assert!(check_double_entry(&[tiny]).is_err());
 
-#[test]
-fn an_amount_round_trips_through_the_instruction_type() {
-    // Guard the test helper itself: an amount written into an instruction and
-    // parsed back must be identical, or the assertions above are meaningless.
-    let amount = "123456789.0123456789";
-    let parsed = instr("DEPOSIT", amount, "USD")
-        .amount
-        .parse::<Decimal>()
-        .expect("parse");
-    assert_eq!(parsed, d(amount));
+    // And a well-formed instruction at the same precision is fine.
+    assert!(check_double_entry(&[instr("TRANSFER_OUT", "0.0000000001", "USD")]).is_ok());
 }
