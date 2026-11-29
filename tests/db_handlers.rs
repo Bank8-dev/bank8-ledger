@@ -1208,3 +1208,115 @@ async fn tax_withholdings_are_scoped_and_keyed_by_period() {
         "tax_withholdings must constrain its inputs"
     );
 }
+
+/// The equity tables must be tenant-isolated and carry BOTH idempotency keys the
+/// design rests on.
+///
+/// These are asserted as schema facts rather than by driving the worker, for the
+/// same reason as the fee tables: a lost constraint fails silently, and the
+/// failure mode is money. If `UNIQUE (env_id, class, period)` were dropped, a
+/// Cron retry would declare a second dividend for the same month; if the line
+/// key were dropped, a replayed allocation would pay every holder twice.
+#[tokio::test]
+async fn equity_tables_are_tenant_scoped_and_declare_once_per_period() {
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+
+    for table in [
+        "equity_holdings",
+        "equity_distributions",
+        "equity_distribution_lines",
+    ] {
+        let (rls, force_rls, policies): (bool, bool, i64) = sqlx::query_as(
+            r#"SELECT c.relrowsecurity, c.relforcerowsecurity,
+                      (SELECT count(*) FROM pg_policy p WHERE p.polrelid = c.oid)
+                 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = 'ledger' AND c.relname = $1"#,
+        )
+        .bind(table)
+        .fetch_one(&pool)
+        .await
+        .expect("schema probe");
+        assert!(rls, "ledger.{table} must have RLS enabled");
+        assert!(
+            force_rls,
+            "ledger.{table} must FORCE RLS - the owner is not exempt"
+        );
+        assert!(policies > 0, "ledger.{table} must carry a policy");
+    }
+
+    // A replay of the declaration must collide, not declare a second dividend.
+    let declares_once: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM pg_constraint c
+                 JOIN pg_class t ON t.oid = c.conrelid
+                 JOIN pg_namespace n ON n.oid = t.relnamespace
+                WHERE n.nspname = 'ledger' AND t.relname = 'equity_distributions'
+                  AND c.contype = 'u'
+                  AND pg_get_constraintdef(c.oid) LIKE '%env_id, class, period%')"#,
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("unique probe");
+    assert!(
+        declares_once,
+        "equity_distributions needs UNIQUE (env_id, class, period), or a retried \
+         scheduled run declares the same dividend twice"
+    );
+
+    // One line per holder per distribution: a replayed split must not pay twice.
+    let one_line_per_holder: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM pg_constraint c
+                 JOIN pg_class t ON t.oid = c.conrelid
+                 JOIN pg_namespace n ON n.oid = t.relnamespace
+                WHERE n.nspname = 'ledger' AND t.relname = 'equity_distribution_lines'
+                  AND c.contype = 'u'
+                  AND pg_get_constraintdef(c.oid) LIKE '%distribution_id, holder_account_id%')"#,
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("unique probe");
+    assert!(
+        one_line_per_holder,
+        "equity_distribution_lines needs UNIQUE (distribution_id, holder_account_id)"
+    );
+
+    // One live holding per account per class. Two rows would double-count that
+    // holder in every future distribution, silently and permanently.
+    let one_holding_per_class: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM pg_constraint c
+                 JOIN pg_class t ON t.oid = c.conrelid
+                 JOIN pg_namespace n ON n.oid = t.relnamespace
+                WHERE n.nspname = 'ledger' AND t.relname = 'equity_holdings'
+                  AND c.contype = 'u'
+                  AND pg_get_constraintdef(c.oid) LIKE '%holder_account_id, class%')"#,
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("unique probe");
+    assert!(
+        one_holding_per_class,
+        "equity_holdings needs UNIQUE (env_id, holder_account_id, class)"
+    );
+
+    // A declared amount must be positive and the withheld tax non-negative:
+    // a negative withholding would be a credit to the holder.
+    let constrained: i64 = sqlx::query_scalar(
+        r#"SELECT count(*) FROM pg_constraint c
+             JOIN pg_class t ON t.oid = c.conrelid
+             JOIN pg_namespace n ON n.oid = t.relnamespace
+            WHERE n.nspname = 'ledger'
+              AND t.relname IN ('equity_distributions', 'equity_distribution_lines')
+              AND c.contype = 'c'"#,
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("check probe");
+    assert!(
+        constrained >= 6,
+        "the equity tables must constrain amounts and units, found {constrained} checks"
+    );
+}

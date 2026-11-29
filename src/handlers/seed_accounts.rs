@@ -95,6 +95,11 @@ const SEED_ACCOUNTS: &[(&str, &str)] = &[
     // Withholding tax collected from a customer and owed to a revenue authority.
     // A liability, not income: the bank is holding it on someone else's behalf.
     ("Tax Payable", "tax_payable"),
+    // Retained earnings: accumulated profit not yet distributed. A declared
+    // dividend is debited here, so the balance sheet shows profit leaving equity
+    // rather than an expense being booked - a distribution of profit is not a
+    // cost of earning it.
+    ("Retained Earnings", "retained_earnings"),
 ];
 
 /// Default denominations to seed accounts for.

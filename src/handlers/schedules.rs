@@ -1152,6 +1152,26 @@ async fn run_scheduled_work(
                 )
                 .await?;
             }
+            // Equity distribution (COB): declare and pay one dividend per share
+            // class for the current period.
+            //
+            // Reached once per account in scope, but a dividend is declared once
+            // per CLASS per period - so the helper claims the declaration with an
+            // INSERT under `UNIQUE (env_id, class, period)` and every later caller
+            // collides and returns. Correctness therefore does not depend on which
+            // account this loop happened to reach first, which is what makes it
+            // safe under a Cron retry, a concurrent run or a manual replay.
+            "equity_distribution" | "dividend" => {
+                declare_equity_distribution(
+                    &state.pool,
+                    env_id,
+                    &denom,
+                    &ctx.product_parameters,
+                    &mut generated,
+                    &mut results,
+                )
+                .await?;
+            }
             // Withholding tax (COB): compute and record tax on the interest this
             // account has been paid.
             //
@@ -1629,6 +1649,8 @@ pub(crate) enum CounterpartyKind {
     UnearnedFeeIncome,
     /// Tax collected on a revenue authority's behalf (a liability).
     TaxPayable,
+    /// Accumulated profit paid out as a distribution (equity).
+    RetainedEarnings,
 }
 
 impl CounterpartyKind {
@@ -1641,6 +1663,7 @@ impl CounterpartyKind {
             Self::InterestPaid => "interest_paid",
             Self::UnearnedFeeIncome => "unearned_fee_income",
             Self::TaxPayable => "tax_payable",
+            Self::RetainedEarnings => "retained_earnings",
         }
     }
 
@@ -1655,6 +1678,7 @@ impl CounterpartyKind {
             Self::InterestPaid => "interest_paid_account",
             Self::UnearnedFeeIncome => "unearned_fee_income_account",
             Self::TaxPayable => "tax_payable_account",
+            Self::RetainedEarnings => "retained_earnings_account",
         }
     }
 }
@@ -2361,5 +2385,318 @@ async fn release_due_deferred_fees(
             }));
         }
     }
+    Ok(())
+}
+
+/// Declare and pay one equity distribution for a class in the current period.
+///
+/// # Why this is claimed by an INSERT, not by the caller
+///
+/// The scheduled-work loop visits every customer account in scope, so a
+/// whole-environment run reaches this branch hundreds of times. A dividend is
+/// declared once per class per period, not once per account - so the
+/// distribution is *claimed* by inserting the declaration under
+/// `UNIQUE (env_id, class, period)`. The first caller inserts and proceeds; every
+/// later caller collides, gets no row back, and returns immediately. That makes
+/// the branch correct under a Cron retry, a concurrent run and a manual replay
+/// without any coordination in the worker.
+///
+/// # Why the split is computed here and not per holder
+///
+/// The declared amount is `rate_per_unit * total units of the class`. Computing
+/// it per holder and summing would make the total depend on how the register
+/// happens to be fragmented, and would round once per holder. Rounding once at
+/// declaration and then splitting with largest remainder keeps the parts summing
+/// to the whole exactly - see [`crate::equity::allocate`].
+async fn declare_equity_distribution(
+    pool: &sqlx::PgPool,
+    env_id: Uuid,
+    denomination: &str,
+    product_parameters: &serde_json::Value,
+    generated: &mut Vec<crate::types::PostingInstructionV2>,
+    results: &mut Vec<serde_json::Value>,
+) -> Result<(), String> {
+    use sqlx::Row as _;
+
+    // Absent parameter means this product pays no distribution - the default for
+    // an account product that is not equity.
+    let Some(spec) = product_parameters.get("equity_distribution") else {
+        return Ok(());
+    };
+    if spec.is_null() || spec == &serde_json::Value::Bool(false) {
+        return Ok(());
+    }
+
+    let class_raw = spec
+        .get("class")
+        .and_then(|v| v.as_str())
+        .unwrap_or("ordinary");
+    let Some(class) = crate::equity::ShareClass::parse(class_raw) else {
+        return Err(format!(
+            "equity_distribution has an unknown share class {class_raw:?}; \
+             expected ordinary or preference"
+        ));
+    };
+    let rate: Decimal = spec
+        .get("rate_per_unit")
+        .and_then(|v| v.as_str())
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(Decimal::ZERO);
+    crate::equity::check_rate(rate).map_err(|e| e.to_string())?;
+
+    // The register: active holdings of this class. Read before declaring because
+    // the declared amount follows from the units outstanding.
+    let rows = sqlx::query(
+        r#"SELECT holder_account_id, units
+             FROM equity_holdings
+            WHERE env_id = $1 AND class = $2 AND status = 'active'
+            ORDER BY holder_account_id"#,
+    )
+    .bind(env_id)
+    .bind(class.as_str())
+    .fetch_all(pool)
+    .await
+    .map_err(|e| format!("load {} holdings: {e}", class.as_str()))?;
+
+    let holdings: Vec<crate::equity::Holding> = rows
+        .iter()
+        .map(|r| crate::equity::Holding {
+            account_id: r.get("holder_account_id"),
+            class,
+            units: r.get("units"),
+        })
+        .collect();
+
+    if holdings.is_empty() {
+        // A visible result, not an error: a bank with no preference shareholders
+        // legitimately declares no preference dividend.
+        results.push(serde_json::json!({
+            "schedule_type": "equity_distribution",
+            "class": class.as_str(),
+            "status": "no_active_holders",
+        }));
+        return Ok(());
+    }
+
+    let total_units: Decimal = holdings.iter().map(|h| h.units).sum();
+    let gross = crate::equity::gross_for(rate, total_units, 2);
+    if gross <= Decimal::ZERO {
+        results.push(serde_json::json!({
+            "schedule_type": "equity_distribution",
+            "class": class.as_str(),
+            "status": "zero_distribution",
+            "rate_per_unit": rate.to_string(),
+            "total_units": total_units.to_string(),
+        }));
+        return Ok(());
+    }
+
+    let period: String =
+        sqlx::query_scalar("SELECT to_char(date_trunc('month', CURRENT_DATE), 'YYYY-MM')")
+            .fetch_one(pool)
+            .await
+            .map_err(|e| format!("distribution period: {e}"))?;
+
+    // Claim the declaration. `None` means another caller already declared this
+    // class for this period, so there is nothing left to do.
+    let claimed: Option<Uuid> = sqlx::query_scalar(
+        r#"INSERT INTO equity_distributions
+             (env_id, denomination, class, period, rate_per_unit, gross_amount, status)
+           VALUES ($1, $2, $3, $4, $5, $6, 'declared')
+           ON CONFLICT (env_id, class, period) DO NOTHING
+           RETURNING id"#,
+    )
+    .bind(env_id)
+    .bind(denomination)
+    .bind(class.as_str())
+    .bind(&period)
+    .bind(rate)
+    .bind(gross)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| format!("declare {} distribution: {e}", class.as_str()))?;
+
+    let Some(distribution_id) = claimed else {
+        results.push(serde_json::json!({
+            "schedule_type": "equity_distribution",
+            "class": class.as_str(),
+            "period": period,
+            "status": "already_declared",
+        }));
+        return Ok(());
+    };
+
+    let allocations = crate::equity::allocate(gross, &holdings, 2).map_err(|e| e.to_string())?;
+
+    // Retained earnings is the source: a distribution returns profit to the
+    // holders, so equity falls rather than an expense being booked.
+    let retained = resolve_counterparty(
+        pool,
+        env_id,
+        CounterpartyKind::RetainedEarnings,
+        product_parameters,
+        denomination,
+    )
+    .await;
+    let Some(retained) = retained else {
+        // Fail closed. Declaring without a source account would leave a
+        // distribution row that can never be paid.
+        let _ = sqlx::query("DELETE FROM equity_distributions WHERE id = $1 AND env_id = $2")
+            .bind(distribution_id)
+            .bind(env_id)
+            .execute(pool)
+            .await;
+        results.push(serde_json::json!({
+            "schedule_type": "equity_distribution",
+            "class": class.as_str(),
+            "status": "no_retained_earnings_account",
+            "detail": "seed the ledger or configure retained_earnings_account",
+        }));
+        return Ok(());
+    };
+
+    // The product's withholding rule, if it targets dividends. Reused wholesale:
+    // tax at source is the same mechanism whether the payment is interest or a
+    // distribution.
+    let rule = match crate::tax::parse_rule(product_parameters, 2).transpose() {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = sqlx::query("DELETE FROM equity_distributions WHERE id = $1 AND env_id = $2")
+                .bind(distribution_id)
+                .bind(env_id)
+                .execute(pool)
+                .await;
+            return Err(format!("equity_distribution withholding rule: {e}"));
+        }
+    };
+    let tax_account = resolve_counterparty(
+        pool,
+        env_id,
+        CounterpartyKind::TaxPayable,
+        product_parameters,
+        denomination,
+    )
+    .await;
+
+    let mut total_tax = Decimal::ZERO;
+    let mut total_net = Decimal::ZERO;
+    for a in &allocations {
+        // Withheld from this holder's share, if a dividend rule applies and a
+        // tax account exists to hold it.
+        let withholding = match (&rule, tax_account) {
+            (Some(r), Some(_)) => r
+                .withhold_on_dividend(a.gross)
+                .map_err(|e| format!("withholding on distribution: {e}"))?,
+            _ => None,
+        };
+        let tax = withholding
+            .as_ref()
+            .map(|w| w.amount)
+            .unwrap_or(Decimal::ZERO);
+        let net = withholding.as_ref().map(|w| w.net).unwrap_or(a.gross);
+        let jurisdiction = withholding
+            .as_ref()
+            .map(|w| w.jurisdiction.clone())
+            .unwrap_or_default();
+
+        let units = holdings
+            .iter()
+            .find(|h| h.account_id == a.account_id)
+            .map(|h| h.units)
+            .unwrap_or(Decimal::ZERO);
+
+        sqlx::query(
+            r#"INSERT INTO equity_distribution_lines
+                 (env_id, distribution_id, holder_account_id, units, gross, tax_withheld, net)
+               VALUES ($1, $2, $3, $4, $5, $6, $7)
+               ON CONFLICT (distribution_id, holder_account_id) DO NOTHING"#,
+        )
+        .bind(env_id)
+        .bind(distribution_id)
+        .bind(a.account_id)
+        .bind(units)
+        .bind(a.gross)
+        .bind(tax)
+        .bind(net)
+        .execute(pool)
+        .await
+        .map_err(|e| format!("record distribution line for {}: {e}", a.account_id))?;
+
+        if a.gross.is_zero() {
+            continue;
+        }
+
+        // Equity down, holder up. `TRANSFER_OUT` debits its source account, which
+        // is retained earnings.
+        generated.push(crate::types::PostingInstructionV2 {
+            instruction_type: "TRANSFER_OUT".into(),
+            debit_account: retained,
+            credit_account: a.account_id,
+            debit_address: "DEFAULT".into(),
+            credit_address: "DEFAULT".into(),
+            amount: a.gross.to_string(),
+            denomination: denomination.to_string(),
+            value_timestamp: None,
+            booking_timestamp: None,
+            client_transaction_id: None,
+            description: Some(format!("{} dividend {period}", class.as_str())),
+        });
+
+        // Tax at source moves straight out of the holder's account to the
+        // liability. Posting it separately keeps the gross credited (which is
+        // what the holder is entitled to) distinct from the net retained.
+        if let (Some(_), Some(tax_account)) = (&withholding, tax_account) {
+            if !tax.is_zero() {
+                generated.push(crate::types::PostingInstructionV2 {
+                    instruction_type: "WITHDRAWAL".into(),
+                    debit_account: a.account_id,
+                    credit_account: tax_account,
+                    debit_address: "DEFAULT".into(),
+                    credit_address: "DEFAULT".into(),
+                    amount: tax.to_string(),
+                    denomination: denomination.to_string(),
+                    value_timestamp: None,
+                    booking_timestamp: None,
+                    client_transaction_id: None,
+                    description: Some(format!(
+                        "withholding tax on dividend {}",
+                        if jurisdiction.is_empty() {
+                            class.as_str()
+                        } else {
+                            &jurisdiction
+                        }
+                    )),
+                });
+            }
+        }
+
+        total_tax += tax;
+        total_net += net;
+    }
+
+    sqlx::query(
+        r#"UPDATE equity_distributions
+              SET tax_withheld = $2, net_paid = $3, status = 'paid',
+                  paid_on = CURRENT_DATE, updated_at = now()
+            WHERE id = $1 AND env_id = $4"#,
+    )
+    .bind(distribution_id)
+    .bind(total_tax)
+    .bind(total_net)
+    .bind(env_id)
+    .execute(pool)
+    .await
+    .map_err(|e| format!("finalise distribution {distribution_id}: {e}"))?;
+
+    results.push(serde_json::json!({
+        "schedule_type": "equity_distribution",
+        "class": class.as_str(),
+        "period": period,
+        "distribution_id": distribution_id,
+        "gross": gross.to_string(),
+        "tax_withheld": total_tax.to_string(),
+        "net_paid": total_net.to_string(),
+        "holders": allocations.len(),
+    }));
     Ok(())
 }

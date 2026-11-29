@@ -11,6 +11,7 @@ pub mod config;
 pub mod cron_client;
 pub mod deferred_fees;
 pub mod deposits;
+pub mod equity;
 pub mod func_hooks;
 pub mod handlers;
 pub mod holds;

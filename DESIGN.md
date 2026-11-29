@@ -180,6 +180,9 @@ Complete table inventory with purpose and visibility:
 | `ledger.outbox` / `ledger.audit_journal` | Producer tables (relay/pusher drained) | FORCE |
 | `deferred_fees` / `deferred_fee_releases` | Fee income received before delivery: the fee, its recognition method and term, and one immutable row per recognised period | FORCE |
 | `tax_withholdings` | Tax deducted from interest paid, held as a liability until remitted - one row per account, jurisdiction and tax period | FORCE |
+| `equity_holdings` | Who holds which class and how many units - one live row per (account, class); units are a distribution weight, not money | FORCE |
+| `equity_distributions` | One declared distribution per (class, period): rate per unit, declared gross, tax withheld, net paid | FORCE |
+| `equity_distribution_lines` | One immutable row per holder per distribution: the exact split, before and after tax | FORCE |
 
 **Posting lifecycle**:
 
@@ -244,6 +247,57 @@ flowchart LR
   every internal account with its `SEED_ACCOUNTS` key. A variant with no seeded
   account would resolve to `None` and the feature would silently do nothing, so
   the pairing is asserted by test.
+
+**Equity distribution (optional product module)**
+
+Equity is already a balance-sheet account type, so the ledger can represent
+capital. The gap this closes is the link from a declared distribution to the
+holders entitled to it, and the arithmetic of that split.
+
+```mermaid
+flowchart TD
+    A[("equity_holdings<br/>per class, active")] -->|sum units| B["gross = rate_per_unit x units"]
+    B --> C{"claim declaration<br/>UNIQUE env,class,period"}
+    C -->|inserted| D["allocate - largest remainder"]
+    C -->|collided| X["already declared: stop"]
+    D --> E["per holder: gross = net + tax"]
+    E --> F["post: Dr Retained Earnings / Cr holder"]
+    E --> G["post: Dr holder / Cr Tax Payable"]
+```
+
+*Why largest remainder, not per-holder rounding.* A declared amount is a fixed
+sum. Three equal holders of 100.00 are each owed 33.333, which rounds to 33.33
+three times - 99.99 distributed, a cent stranded on the liability every period,
+and the declaration never fully discharged. Rounding up instead pays 100.02:
+more than was declared. `crate::equity::allocate` floors every share, then
+distributes the leftover currency units to the largest fractional parts, so the
+parts sum to the whole exactly. The tie-break is the account id, so a rerun over
+the same register allocates identically.
+
+*Why a true floor and not `round_dp`.* `round_dp` is half-up and can round a
+share UP; clamping that with `.min(exact)` returns the unrounded value and leaves
+a holder with more decimal places than the currency has. The allocation uses
+`RoundingStrategy::ToZero`, the only operation that guarantees `floored <= exact`
+at exactly the scale. The leftover is quantised before it is handed out and the
+loop is bounded, because this runs inside COB: a caller passing more precision
+than the scale must not hang the run.
+
+*Why the declaration is claimed by an INSERT.* The scheduled-work loop visits
+every customer account in scope, so a whole-environment run reaches this branch
+hundreds of times. A dividend is declared once per class per period, not once per
+account, so correctness cannot depend on which account the loop reached first.
+The declaration is claimed under `UNIQUE (env_id, class, period)`: the first
+caller inserts and proceeds, every later one collides and returns. That makes the
+branch safe under a Cron retry, a concurrent run and a manual replay with no
+coordination in the worker.
+
+*Why a distribution is not an expense.* Payout debits Retained Earnings: profit
+leaving equity. Booking it to expense would understate equity and overstate cost
+in the same period the profit is distributed.
+
+*Out of scope.* Share issuance, transfer and redemption. Those are ordinary
+account movements in the general ledger; the register reads holdings, it does not
+create them.
 
 ## 4. API Surface
 
@@ -408,6 +462,11 @@ graph TD
   scratch database.
 - **Deliberately not tested**: the platform's transport layers
   (TLS/bus/relay), Flutter app UIs.
+- **Distribution arithmetic is property-tested**: a sweep asserts every declared
+  amount distributes exactly across many unit weightings, because a stranded
+  cent per period is invisible in a single-case test. Schema invariants (FORCE
+  RLS and the two idempotency keys) are asserted against the live database
+  rather than assumed, since a lost constraint fails silently.
 
 ## 10. Open Questions
 

@@ -38,6 +38,11 @@ pub enum TaxableBase {
     Fees,
     /// Withhold on the gross of interest and fees.
     InterestAndFees,
+    /// Withhold on a distribution of profit to equity holders. Same mechanism
+    /// as interest withholding - a payment is split and the tax held for the
+    /// authority - but a different base, so a product can withhold on dividends
+    /// without withholding on interest.
+    Dividends,
 }
 
 impl TaxableBase {
@@ -46,6 +51,7 @@ impl TaxableBase {
             "interest" => Some(Self::Interest),
             "fees" | "fee" => Some(Self::Fees),
             "interest_and_fees" | "both" | "gross" => Some(Self::InterestAndFees),
+            "dividends" | "dividend" | "distribution" => Some(Self::Dividends),
             _ => None,
         }
     }
@@ -55,6 +61,7 @@ impl TaxableBase {
             Self::Interest => "interest",
             Self::Fees => "fees",
             Self::InterestAndFees => "interest_and_fees",
+            Self::Dividends => "dividends",
         }
     }
 }
@@ -162,6 +169,12 @@ impl WithholdingRule {
             TaxableBase::Interest => interest,
             TaxableBase::Fees => fees,
             TaxableBase::InterestAndFees => interest + fees,
+            // A dividend rule is not an interest rule. A caller withholding on an
+            // interest payment passes `interest` here, so returning `None` keeps
+            // the two apart: configuring dividend withholding must not start
+            // taxing interest, and vice versa. `withhold_on_dividend` is the
+            // entry point that supplies a dividend base.
+            TaxableBase::Dividends => return None,
         };
         // A non-positive base is not taxable, and a payment below the threshold
         // attracts no withholding.
@@ -192,6 +205,30 @@ impl WithholdingRule {
             amount,
             net: round_to(base - amount, self.scale),
             base,
+            jurisdiction: self.jurisdiction.clone(),
+        }))
+    }
+
+    /// Withhold from a single holder's dividend allocation.
+    ///
+    /// Separate from [`withhold`] rather than reusing it with a shifted argument
+    /// because the base is explicit here: the caller has already decided this
+    /// amount is a distribution, so there is no ambiguity about which figure is
+    /// being taxed. Returns `None` when the rule does not target dividends, or
+    /// when the allocation is below the threshold.
+    pub fn withhold_on_dividend(&self, gross: Decimal) -> Result<Option<Withholding>, TaxError> {
+        self.validate()?;
+        if self.applies_to != TaxableBase::Dividends {
+            return Ok(None);
+        }
+        if gross <= Decimal::ZERO || gross < self.threshold {
+            return Ok(None);
+        }
+        let amount = round_to(gross * self.rate, self.scale).min(gross);
+        Ok(Some(Withholding {
+            amount,
+            net: round_to(gross - amount, self.scale),
+            base: gross,
             jurisdiction: self.jurisdiction.clone(),
         }))
     }
@@ -423,10 +460,19 @@ mod tests {
             TaxableBase::Interest,
             TaxableBase::Fees,
             TaxableBase::InterestAndFees,
+            TaxableBase::Dividends,
         ] {
             assert_eq!(TaxableBase::parse(b.as_str()), Some(b));
         }
-        assert_eq!(TaxableBase::parse("dividends"), None);
+        // This assertion used to require `parse("dividends") == None`, which was
+        // correct only while dividends did not exist. Now that a distribution is
+        // a real taxable base the expectation inverts - keeping the old one would
+        // silently prevent dividend withholding.
+        assert_eq!(
+            TaxableBase::parse("dividends"),
+            Some(TaxableBase::Dividends)
+        );
+        assert_eq!(TaxableBase::parse("nonsense"), None);
     }
 
     #[test]
@@ -439,5 +485,54 @@ mod tests {
             .expect("some");
         assert_eq!(w.amount, d("5.00"));
         assert_eq!(w.net, d("28.33"));
+    }
+
+    #[test]
+    fn a_dividend_rule_withholds_on_a_distribution() {
+        let r = rule("0.25", TaxableBase::Dividends);
+        let w = r.withhold_on_dividend(d("400")).expect("ok").expect("some");
+        assert_eq!(w.amount, d("100.00"));
+        assert_eq!(w.net, d("300.00"));
+        assert_eq!(w.base, d("400"));
+    }
+
+    #[test]
+    fn a_dividend_rule_does_not_tax_interest() {
+        // The most likely regression: configuring dividend withholding must not
+        // start withholding on interest, because both reach `withhold`.
+        let r = rule("0.25", TaxableBase::Dividends);
+        assert_eq!(
+            r.withhold(d("1000"), Decimal::ZERO).expect("ok"),
+            None,
+            "a dividends-targeted rule must not apply to an interest payment"
+        );
+    }
+
+    #[test]
+    fn an_interest_rule_does_not_tax_a_dividend() {
+        let r = rule("0.15", TaxableBase::Interest);
+        assert_eq!(
+            r.withhold_on_dividend(d("400")).expect("ok"),
+            None,
+            "an interest-targeted rule must not apply to a distribution"
+        );
+    }
+
+    #[test]
+    fn dividend_net_plus_tax_equals_the_allocation() {
+        // Conservation per holder: the split does not shrink the distribution.
+        let r = rule("0.33", TaxableBase::Dividends);
+        for gross in ["400", "1234.56", "0.03", "999999.99"] {
+            let w = r.withhold_on_dividend(d(gross)).expect("ok").expect("some");
+            assert_eq!(w.amount + w.net, d(gross), "splits {gross} exactly");
+        }
+    }
+
+    #[test]
+    fn a_dividend_below_the_threshold_is_not_taxed() {
+        let mut r = rule("0.25", TaxableBase::Dividends);
+        r.threshold = d("100");
+        assert_eq!(r.withhold_on_dividend(d("99.99")).expect("ok"), None);
+        assert!(r.withhold_on_dividend(d("100")).expect("ok").is_some());
     }
 }

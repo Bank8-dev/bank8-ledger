@@ -34,6 +34,8 @@ mod deferred_fees;
 #[allow(dead_code)]
 mod deposits;
 #[allow(dead_code)]
+mod equity;
+#[allow(dead_code)]
 mod func_hooks;
 #[allow(dead_code)]
 mod handlers;

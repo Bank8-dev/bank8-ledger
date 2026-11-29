@@ -1530,3 +1530,119 @@ BEGIN
         GRANT SELECT, INSERT, UPDATE ON ledger.tax_withholdings TO bank8_ledger_service;
     END IF;
 END $$;
+
+-- ── Equity holdings and profit distribution ───────────────────────────────
+--
+-- The ledger already represents equity as an account type, so the balance sheet
+-- can carry it. What it could not express is WHO holds the equity and how a
+-- declared distribution reaches them - which is the only part of a dividend
+-- that is a ledger problem. Share issuance and transfers stay in the general
+-- ledger (they are account movements); these tables record the entitlement and
+-- the split.
+
+CREATE TABLE IF NOT EXISTS ledger.equity_holdings (
+    id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    env_id            UUID NOT NULL,
+    -- The customer account that holds the shares and receives distributions.
+    holder_account_id UUID NOT NULL REFERENCES ledger.accounts(id),
+    -- ordinary | preference
+    class             TEXT NOT NULL CHECK (class IN ('ordinary', 'preference')),
+    -- Units held. A weight for distributions, not money: fractional units are
+    -- permitted because the payout is money and the unit count is only a ratio.
+    units             NUMERIC(28,10) NOT NULL CHECK (units > 0),
+    status            TEXT NOT NULL DEFAULT 'active'
+        CHECK (status IN ('active', 'redeemed')),
+    opened_on         DATE NOT NULL DEFAULT CURRENT_DATE,
+    closed_on         DATE,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- One live holding per account per class: a second row would double-count
+    -- the holder in every distribution.
+    UNIQUE (env_id, holder_account_id, class)
+);
+
+CREATE INDEX IF NOT EXISTS idx_ledger_equity_holdings_active
+    ON ledger.equity_holdings (env_id, class) WHERE status = 'active';
+
+ALTER TABLE ledger.equity_holdings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ledger.equity_holdings FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS equity_holdings_dml ON ledger.equity_holdings;
+CREATE POLICY equity_holdings_dml ON ledger.equity_holdings
+    USING (sentin8_context_initialized() AND env_id = sentin8_current_env_id())
+    WITH CHECK (sentin8_context_initialized() AND env_id = sentin8_current_env_id());
+
+CREATE TABLE IF NOT EXISTS ledger.equity_distributions (
+    id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    env_id           UUID NOT NULL,
+    denomination     TEXT NOT NULL,
+    class            TEXT NOT NULL CHECK (class IN ('ordinary', 'preference')),
+    -- The distribution period, 'YYYY-MM'. Part of the idempotency key: a bank
+    -- declares one ordinary dividend per period, and a replay of the COB run
+    -- must collide rather than declare a second one.
+    period           TEXT NOT NULL,
+    rate_per_unit    NUMERIC(28,10) NOT NULL CHECK (rate_per_unit >= 0),
+    -- The declared amount. Every line must sum to this exactly; `allocate` uses
+    -- largest-remainder so the parts can never drift from the whole.
+    gross_amount     NUMERIC(28,10) NOT NULL CHECK (gross_amount > 0),
+    tax_withheld     NUMERIC(28,10) NOT NULL DEFAULT 0 CHECK (tax_withheld >= 0),
+    net_paid         NUMERIC(28,10) NOT NULL DEFAULT 0 CHECK (net_paid >= 0),
+    jurisdiction     TEXT,
+    status           TEXT NOT NULL DEFAULT 'declared'
+        CHECK (status IN ('declared', 'paid', 'cancelled')),
+    declared_on      DATE NOT NULL DEFAULT CURRENT_DATE,
+    paid_on          DATE,
+    posting_id       UUID,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (env_id, class, period)
+);
+
+ALTER TABLE ledger.equity_distributions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ledger.equity_distributions FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS equity_distributions_dml ON ledger.equity_distributions;
+CREATE POLICY equity_distributions_dml ON ledger.equity_distributions
+    USING (sentin8_context_initialized() AND env_id = sentin8_current_env_id())
+    WITH CHECK (sentin8_context_initialized() AND env_id = sentin8_current_env_id());
+
+CREATE TABLE IF NOT EXISTS ledger.equity_distribution_lines (
+    id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    env_id            UUID NOT NULL,
+    distribution_id   UUID NOT NULL REFERENCES ledger.equity_distributions(id),
+    holder_account_id UUID NOT NULL REFERENCES ledger.accounts(id),
+    units             NUMERIC(28,10) NOT NULL CHECK (units > 0),
+    -- gross = net + tax_withheld, per holder. Enforced by the module; asserted
+    -- by test. Not a CHECK constraint because the three columns are written
+    -- together and a rounding edge in one must surface as a failure, not a
+    -- schema rejection that hides which holder was wrong.
+    gross             NUMERIC(28,10) NOT NULL CHECK (gross >= 0),
+    tax_withheld      NUMERIC(28,10) NOT NULL DEFAULT 0 CHECK (tax_withheld >= 0),
+    net               NUMERIC(28,10) NOT NULL CHECK (net >= 0),
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- One line per holder per distribution: the idempotency spine that makes a
+    -- replayed allocation a no-op instead of a double payment.
+    UNIQUE (distribution_id, holder_account_id)
+);
+
+ALTER TABLE ledger.equity_distribution_lines ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ledger.equity_distribution_lines FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS equity_distribution_lines_dml ON ledger.equity_distribution_lines;
+CREATE POLICY equity_distribution_lines_dml ON ledger.equity_distribution_lines
+    USING (sentin8_context_initialized() AND env_id = sentin8_current_env_id())
+    WITH CHECK (sentin8_context_initialized() AND env_id = sentin8_current_env_id());
+
+-- The grant is authoritative: REVOKE first, so re-applying over a database where
+-- broader privileges had once been granted results in the state this file
+-- describes rather than preserving the older, wider grant.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'bank8_ledger_service') THEN
+        REVOKE ALL ON ledger.equity_holdings FROM bank8_ledger_service;
+        REVOKE ALL ON ledger.equity_distributions FROM bank8_ledger_service;
+        REVOKE ALL ON ledger.equity_distribution_lines FROM bank8_ledger_service;
+        -- Holdings are configuration and may be redeemed; a distribution is
+        -- declared once and its lines are immutable history.
+        GRANT SELECT, INSERT, UPDATE ON ledger.equity_holdings TO bank8_ledger_service;
+        GRANT SELECT, INSERT, UPDATE ON ledger.equity_distributions TO bank8_ledger_service;
+        GRANT SELECT, INSERT ON ledger.equity_distribution_lines TO bank8_ledger_service;
+    END IF;
+END $$;

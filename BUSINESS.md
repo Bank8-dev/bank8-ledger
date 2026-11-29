@@ -108,6 +108,7 @@ customer holders.
 | Fee income | Late Repayment Fee Income · Early Repayment Fee Income · Upfront Fee Income · Overpayment Fee Income · Maintenance Fee Income · Minimum Balance Fee Income · Inactivity Fee Income · Excess Fee Income · Overlimit Fee Income · Annual Fee Income · Paper Statement Fee Income · Early Closure Fee Income · Payment Type Fee Income · Unarranged Overdraft Fee Income/Receivable · Overpayment Allowance Fee Income · Fee Rebate |
 | Penalties & write-offs | Penalty Interest Received · Capitalised Penalties Received · Interest Write-off · Principal Write-off · Interest on Fees |
 | Teller counterparties | Cash Deposit · Cheque Clearing · Liquidity · Clearing · Suspense (the accounts eTeller resolves for teller cash/cheque postings) |
+| Equity & tax liabilities | Retained Earnings (accumulated profit, debited when a distribution is declared) · Unearned Fee Income (fees received before the service is delivered) · Tax Payable (tax withheld from a customer and owed to a revenue authority) |
 | Other | Deposit Account · Line of Credit Account · Profit Paid · Accrued Profit Payable (Shariah products) |
 
 Product settings reference these accounts by ID (see the
@@ -226,7 +227,26 @@ read time - they can never go stale:
 | Adjustments | Corrections happen as explicit adjustment records with reason codes - the original posting is never mutated |
 | Reversal | A completed posting can be reversed by a compensating posting; the original record stays intact |
 
-### 3.5 Balances
+### 3.5 Equity holdings & profit distribution
+
+The ledger already carries equity as a balance-sheet account type, so it can
+*represent* capital. What it could not express is **who holds the equity and how
+a declared distribution reaches them** - the only part of a dividend that is a
+ledger problem rather than a treasury one.
+
+| Capability | Business rule |
+|---|---|
+| Share classes | Equity is held in **classes** (ordinary / preference). A class is the unit of declaration: a bank declares "5% on the preference shares" at a rate that differs from, or is absent on, the ordinary. Classes are never combined in one distribution because they do not share a rate |
+| Holdings register | Each holder is identified by the **customer account** that holds the units and receives the money. One live holding per account per class - a second row would double-count that holder in every future distribution |
+| Units are weights, not money | Units are held at 10 decimal places and may be fractional. They are never a currency amount and never a balance: they only weight a split. The payout is money |
+| Declaration is once per class per period | A bank declares one distribution per class per period. This is the idempotency rule: a Cron retry, a concurrent run or a manual replay collides with the existing declaration and pays nothing further |
+| The split is exact | A declared amount is a fixed sum of money. Dividing it by unit weight produces fractions of a cent, and rounding each holder independently either underpays (a residual that never clears) or overpays (more than was declared). Splits use **largest remainder**, so the parts always sum to the declared amount exactly, and the tie-break is deterministic so a rerun allocates identically |
+| A distribution is not an expense | Payout debits **Retained Earnings** - profit leaving equity. Booking it as a cost would understate equity and overstate expense in the same period the profit is distributed |
+| Tax at source is a liability | Where a jurisdiction withholds on a distribution, the withheld amount posts to **Tax Payable**, never to income. The bank never owned it: it was the holder's, is now the authority's, and the bank holds it in between. Withholding reuses the same mechanism as interest withholding |
+| No holders is not a failure | Declaring to an empty class is recorded as a visible outcome, not an error: a bank with no preference shareholders legitimately declares no preference dividend |
+| Share issuance is out of scope | Issuing, transferring and redeeming shares are ordinary account movements in the general ledger; the register reads holdings, it does not create them. Distribution *arithmetic* is what this capability adds |
+
+### 3.6 Balances
 
 | Capability | Business rule |
 |---|---|
@@ -236,7 +256,7 @@ read time - they can never go stale:
 | Balance series | Historical balance series for reporting and trend analysis |
 | Concurrency | Concurrent postings on one account serialize on the balance row - no lost updates |
 
-### 3.6 Configuration library
+### 3.7 Configuration library
 
 | Capability | Business rule |
 |---|---|
@@ -246,7 +266,7 @@ read time - they can never go stale:
 | Restrictions | Restriction definitions instantiated per account as hard behavioural limits |
 | Auditability | Every configuration change emits an event and is journal-able |
 
-### 3.7 Calendars
+### 3.8 Calendars
 
 | Capability | Business rule |
 |---|---|
@@ -254,7 +274,7 @@ read time - they can never go stale:
 | Bookkeeping dates | Any date resolves to the correct booking date via calendar rules - value-date vs booking-date skew is systematic, not ad-hoc |
 | Events & periods | Calendar events (holidays, closures) and periods (statement cycles) drive schedules and statements |
 
-### 3.8 Schedules & jobs
+### 3.9 Schedules & jobs
 
 | Capability | Business rule |
 |---|---|
@@ -270,14 +290,14 @@ read time - they can never go stale:
 | Withholding tax | Where a jurisdiction taxes interest, the tax is deducted when the customer is **paid** (not when interest accrues) and held as the *Tax Payable* liability, one row per account, jurisdiction and tax period. A product with no withholding rule applies no tax, which is the domestic-deposit default |
 | Tax is a liability, not income | The withholding is never recognised as revenue: it belongs to the revenue authority until remitted, so withholding an amount and treating it as income would overstate profit and understate the amount owed |
 
-### 3.9 Statements
+### 3.10 Statements
 
 | Capability | Business rule |
 |---|---|
 | Scheduled generation | Statements are produced per account per statement period as documents stored in Sentin8:Storage |
 | Regeneration | A statement can be regenerated on demand; regeneration is a workflow with per-account retry (idempotent per account+period) |
 
-### 3.10 Contracts
+### 3.11 Contracts
 
 | Capability | Business rule |
 |---|---|
@@ -285,7 +305,7 @@ read time - they can never go stale:
 | Simulation | Contract outcomes can be simulated before being attached (what-if pricing, fee outcomes) |
 | Supervisor contracts | Cross-account supervision (e.g. parent/child account oversight) with explicit contract records |
 
-### 3.11 Bulk operations & processing control
+### 3.12 Bulk operations & processing control
 
 | Capability | Business rule |
 |---|---|
@@ -293,7 +313,7 @@ read time - they can never go stale:
 | Account update batches | Bulk attribute/flag updates run with per-item retry |
 | Processing groups | Groups of accounts can be paused/resumed to control batch windows (e.g. freeze processing during cut-over) |
 
-### 3.12 Journal, audit & admin
+### 3.13 Journal, audit & admin
 
 | Capability | Business rule |
 |---|---|
@@ -367,6 +387,18 @@ Family prefix: `bank8:ledger:`.
 11. **Internal counterparties exist per denomination.** Cash, cheque,
     liquidity, clearing, and suspense accounts are seeded so every posting
     has a real counterparty - no magic destinations.
+11a. **A distribution splits exactly.** A declared equity distribution is
+    divided among its holders so the parts sum to the declared amount to
+    the last unit of currency - never less (a residual that never clears),
+    never more (paying out more than was declared). The allocation is
+    deterministic, so the same register allocates identically on a rerun.
+11b. **A distribution is declared once per class per period.** A replay of
+    the declaration is refused by the data model itself, so a scheduled
+    job that runs twice cannot pay a dividend twice.
+11c. **Withheld tax is never income.** Amounts withheld from a customer's
+    interest or dividend post to a liability, because the bank is holding
+    money that belongs to a revenue authority. Booking them as revenue
+    would overstate profit by tax the bank merely collects.
 12. **Authorization precedes execution.** Every API call passes the
     platform authorization pipeline with live-resolved roles; permission
     changes take effect on the next request.
