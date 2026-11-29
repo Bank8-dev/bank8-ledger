@@ -19,7 +19,7 @@
 //! as the query).
 
 use sqlx::Acquire;
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
 /// Connect to the test database (the bank8 vertical database when
@@ -626,7 +626,7 @@ async fn a_snapshot_cannot_be_updated_or_deleted() {
         tx.commit().await.expect("commit");
     }
 
-    let mut probe = || {
+    let probe = || {
         let pool = pool.clone();
         async move {
             let mut tx = pool.begin().await.expect("probe tx");
