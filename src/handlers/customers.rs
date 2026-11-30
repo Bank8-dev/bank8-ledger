@@ -98,6 +98,39 @@ pub async fn create_customer(
     // M2M tokens (staff tooling / service provisioning) have no user id →
     // NULL, which is correct for staff-created customer records.
     let sentin8_auth_user_id = a.claims.sentin8_auth_user_uuid();
+
+    // One customer per email, per environment.
+    //
+    // There was a 409 branch below for a "unique violation" that could never
+    // fire: no unique index covered (env_id, email), so every retry created
+    // ANOTHER row for the same person. Three Alice rows accumulated in one
+    // env, and the consequences were not cosmetic:
+    //   * `GET /v1/customers?email=...` became ambiguous, so a caller that
+    //     resolved "the" customer picked one of three;
+    //   * an account opened against one row is invisible to a session using
+    //     another, which reads as a lost account.
+    // An email identifies a person; two rows for it in one env is a data
+    // defect, so refuse it here and let the caller look up the existing one.
+    if let Some(email) = req.email.as_deref().filter(|e| !e.trim().is_empty()) {
+        let existing: Option<uuid::Uuid> = sqlx::query_scalar(
+            "SELECT id FROM customers WHERE env_id = $1 AND lower(email) = lower($2) LIMIT 1",
+        )
+        .bind(a.env_id())
+        .bind(email)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(err_db)?;
+        if existing.is_some() {
+            return Err((
+                StatusCode::CONFLICT,
+                format!(
+                    "a customer with email '{email}' already exists in this \
+                     environment; resolve it with GET /v1/customers?search={email}"
+                ),
+            ));
+        }
+    }
+
     let row = sqlx::query(
         r#"INSERT INTO customers (env_id, display_name, email, phone, sentin8_auth_user_id)
            VALUES ($1, $2, $3, $4, $5)

@@ -81,6 +81,36 @@ pub async fn create_product(
     set_tenant_context(&mut conn, env_id)
         .await
         .map_err(err_db)?;
+
+    // One product per name, per environment.
+    //
+    // There was no uniqueness on `products.name`, so a client that could not
+    // read the catalogue (a cold service, a transient proxy error) would
+    // re-create "iBank Checking" on every retry: seven identical rows accrued
+    // in one env, the admin page drew seven identical cards, and an operator
+    // had no way to tell which one an account referenced. Two products with
+    // the same name are indistinguishable on every screen that lists them, so
+    // refusing the second is the honest answer.
+    let existing: Option<uuid::Uuid> = sqlx::query_scalar(
+        "SELECT id FROM products WHERE env_id = $1 AND name = $2 LIMIT 1",
+    )
+    .bind(env_id)
+    .bind(&req.name)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(err_db)?;
+    if let Some(id) = existing {
+        return Err((
+            StatusCode::CONFLICT,
+            format!(
+                "a product named '{}' already exists in this environment ({id}); \
+                 product names are unique per env - edit the existing product or \
+                 choose a different name",
+                req.name
+            ),
+        ));
+    }
+
     let row = sqlx::query(
         r#"INSERT INTO products (env_id, product_type, name, parameters, modules)
            VALUES ($1, $2, $3, $4, $5)

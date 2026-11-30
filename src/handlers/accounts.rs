@@ -19,13 +19,33 @@ use uuid::Uuid;
 use crate::auth;
 use crate::handlers::{err_db, set_staff_override_context, set_tenant_context_ext, AppState};
 
+/// Whether this caller is a CUSTOMER holder (scoped to their own records).
+///
+/// `holder:view-all` is M2M-ONLY after Option A (§8), so `auth.is_holder()`
+/// - which is simply "lacks that scope" - answers TRUE for every staff token
+/// as well. Using it here classified bank operators as customers, which broke
+/// the operator path in a way that looked like a permissions bug: an admin
+/// opening an account on a customer's behalf was refused with
+/// "customer_id does not match the caller", because their STAFF user id
+/// resolved to their own `customers` row.
+///
+/// Classify by WHAT the token identifies, exactly as `customers.rs` already
+/// does after the same migration:
+///   * a token carrying a `sentin8:Auth` user identity is STAFF-REALM - an
+///     operator, able to hold org roles and act for a customer;
+///   * anything else (customer sign-in, CIBA-delegated, M2M) is holder-scoped
+///     and may only touch its own records.
+fn is_customer_holder(auth: &auth::AuthContext) -> bool {
+    auth.claims.sentin8_auth_user_uuid().is_none()
+}
+
 /// Resolve the caller's `customers.id` for holder-scoped callers.
-/// Returns `None` for staff/M2M tokens carrying `holder:view-all` (they see
-/// all env accounts). Returns `Some(id)` for holders - used to force
+/// Returns `None` for staff-realm and M2M tokens (they see all env
+/// accounts). Returns `Some(id)` for holders - used to force
 /// `customer_id` in list queries (service-layer defence-in-depth for
 /// holder-scoped RLS, §4.3c).
-/// §4.3c primitive: a caller is a HOLDER iff the token lacks
-/// `holder:view-all` (`auth.is_holder `). The old `subject_type ==
+/// §4.3c primitive: a caller is a HOLDER iff the token identifies no
+/// Sentin8:Auth user. The old `subject_type ==
 /// "customer"` check was dead code - `subject_type ` never returns
 /// `"customer"` (incident 2026-08-28, RC2).
 /// Returns `None` if no `customers` row exists - the caller will get
@@ -45,11 +65,11 @@ async fn resolve_caller_customer_id(
     // the fleet runs at info, and this exists to diagnose production-shaped
     // failures.
     tracing::info!(
-        is_holder = auth.is_holder(),
+        is_holder = is_customer_holder(auth),
         user_claim = ?auth.claims.sentin8_auth_user_uuid(),
         "ledger: resolving caller customer"
     );
-    if !auth.is_holder() {
+    if !is_customer_holder(auth) {
         return None;
     }
     let user_id = auth.claims.sentin8_auth_user_uuid()?;
@@ -193,7 +213,16 @@ pub async fn create_account(
             "account_type must be customer|internal".into(),
         ));
     }
-    let env_id = a.env_id();
+    // The MANAGED env, not the token's own env.
+    //
+    // A staff SSO token carries the STAFF env (where the operator's identity
+    // and roles live), while the work happens in the managed env named by the
+    // TLS-injected `x-sentin8-env-id` header - the same resolution
+    // `create_product` and the admin-ui handlers already use. Stamping the
+    // staff env here left the RLS policy on `accounts` unsatisfied
+    // ("new row violates row-level security policy"), which read like a
+    // tenancy bug rather than a missing context.
+    let env_id = crate::handlers::resolve_org_env(&headers, uuid::Uuid::nil(), a.env_id());
     let mut conn = state.pool.begin().await.map_err(err_db)?;
     set_tenant_context_ext(&mut conn, env_id, &a)
         .await
@@ -207,7 +236,7 @@ pub async fn create_account(
     // Holder callers are forced to their own customer_id (and cannot
     // impersonate another customer). Callers with `holder:view-all`
     // (staff, sys, M2M) may pass any value, including None.
-    let effective_customer_id: Option<Uuid> = if a.is_holder() {
+    let effective_customer_id: Option<Uuid> = if is_customer_holder(&a) {
         let own = resolve_caller_customer_id(&mut conn, &a).await;
         match (own, req.customer_id) {
             (None, _) => {
@@ -486,7 +515,7 @@ pub async fn list_accounts(
             ));
         }
         (None, Some("internal".to_string()))
-    } else if a.is_holder() {
+    } else if is_customer_holder(&a) {
         let cid = resolve_caller_customer_id(&mut conn, &a).await;
         if cid.is_none() {
             return Ok(Json(Vec::new()));
@@ -607,7 +636,7 @@ pub async fn get_account(
         .map_err(err_db)?;
     // Defence-in-depth (AGENTS.md: explicit WHERE env_id is mandatory):
     // holders (§4.3c) can only fetch their own customer accounts.
-    let row = if a.is_holder() {
+    let row = if is_customer_holder(&a) {
         let caller_customer_id = resolve_caller_customer_id(&mut conn, &a).await;
         match caller_customer_id {
             None => return Err((StatusCode::NOT_FOUND, "account not found".into())),
@@ -679,7 +708,7 @@ pub async fn update_account(
         .map_err(err_db)?;
     // Ownership check (§4.3c): holders may only update their own customer
     // accounts; `holder:view-all` callers may update any env account.
-    if a.is_holder() {
+    if is_customer_holder(&a) {
         let caller_customer_id = resolve_caller_customer_id(&mut conn, &a).await;
         let owned: Option<Uuid> = match caller_customer_id {
             None => None,
@@ -784,7 +813,7 @@ pub async fn get_account_balances(
     // Defence-in-depth (§4.3c): holders can only see balances for their own
     // customer accounts. Verify ownership (scoped to the token env) before
     // returning balances.
-    if a.is_holder() {
+    if is_customer_holder(&a) {
         let caller_customer_id = resolve_caller_customer_id(&mut conn, &a).await;
         let account_customer: Option<Uuid> = sqlx::query_scalar(
             "SELECT customer_id FROM accounts WHERE id = $1 AND env_id = $2 AND account_type = 'customer' AND deleted_at IS NULL",
@@ -867,7 +896,7 @@ pub async fn get_account_transactions(
         .map_err(err_db)?;
     // Defence-in-depth (§4.3c): holders can only see transactions for their
     // own customer accounts, scoped to the token env.
-    if a.is_holder() {
+    if is_customer_holder(&a) {
         let caller_customer_id = resolve_caller_customer_id(&mut conn, &a).await;
         let account_customer: Option<Uuid> = sqlx::query_scalar(
             "SELECT customer_id FROM accounts WHERE id = $1 AND env_id = $2 AND account_type = 'customer' AND deleted_at IS NULL",
@@ -964,7 +993,7 @@ pub async fn get_account_statements(
         .map_err(err_db)?;
     // Defence-in-depth (§4.3c): holders can only see statements for their own
     // customer accounts, scoped to the token env.
-    if a.is_holder() {
+    if is_customer_holder(&a) {
         let caller_customer_id = resolve_caller_customer_id(&mut conn, &a).await;
         let account_customer: Option<Uuid> = sqlx::query_scalar(
             "SELECT customer_id FROM accounts WHERE id = $1 AND env_id = $2 AND account_type = 'customer' AND deleted_at IS NULL",
