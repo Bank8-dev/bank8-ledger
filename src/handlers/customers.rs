@@ -42,6 +42,11 @@ pub struct CreateCustomerRequest {
     pub display_name: String,
     pub email: Option<String>,
     pub phone: Option<String>,
+    /// Target env_id, honoured for STAFF tokens (org-validated) exactly like
+    /// `GET /v1/customers?env_id=`. Omitted -> the env this REQUEST is for
+    /// (the TLS `x-sentin8-env-id` header), so create and list agree.
+    #[serde(default)]
+    pub env_id: Option<String>,
 }
 
 /// Query params for `GET /v1/customers` (list/search).
@@ -88,7 +93,20 @@ pub async fn create_customer(
     )
     .await?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context_ext(&mut conn, a.env_id(), &a)
+    // Resolve the SAME way `list_customers` does: a staff SSO token carries the
+    // STAFF env, but the book being written is named by the TLS-injected
+    // `x-sentin8-env-id` header (the hostname the caller hit). Using
+    // `a.env_id()` here wrote the customer into the STAFF env while the list
+    // read the REQUEST env - so a create answered 201 and the very next list
+    // answered 0 rows, and everything downstream (account open, cardholder
+    // create) referenced a customer in the wrong environment. This matches
+    // every other ledger write.
+    let requested_env = match req.env_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(s) => uuid::Uuid::parse_str(s)
+            .map_err(|_| (StatusCode::BAD_REQUEST, "invalid env_id format".into()))?,
+        None => crate::handlers::resolve_org_env(&headers, uuid::Uuid::nil(), a.env_id()),
+    };
+    set_tenant_context_ext(&mut conn, requested_env, &a)
         .await
         .map_err(err_db)?;
     // Stamp `sentin8_auth_user_id` for every USER token (the §4.3c holder
@@ -115,7 +133,7 @@ pub async fn create_customer(
         let existing: Option<uuid::Uuid> = sqlx::query_scalar(
             "SELECT id FROM customers WHERE env_id = $1 AND lower(email) = lower($2) LIMIT 1",
         )
-        .bind(a.env_id())
+        .bind(requested_env)
         .bind(email)
         .fetch_optional(&mut *conn)
         .await
@@ -136,7 +154,7 @@ pub async fn create_customer(
            VALUES ($1, $2, $3, $4, $5)
            RETURNING id, display_name, email, phone, status, sentin8_auth_user_id, created_at"#,
     )
-    .bind(a.env_id())
+    .bind(requested_env)
     .bind(&req.display_name)
     .bind(req.email.as_deref())
     .bind(req.phone.as_deref())
@@ -153,7 +171,7 @@ pub async fn create_customer(
     let customer = row_to_customer(&row);
     super::emit_event(
         &state.pool,
-        a.env_id(),
+        requested_env,
         "bank8:ledger:customer:created",
         serde_json::json!({ "customer_id": customer.id, "display_name": req.display_name }),
     )
