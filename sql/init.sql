@@ -1004,13 +1004,13 @@ DROP POLICY IF EXISTS accounts_select ON ledger.accounts;
 CREATE POLICY accounts_select ON ledger.accounts FOR SELECT USING (
             sentin8_context_initialized()
             AND (
-                (sentin8_has_scope('holder:view-all') = FALSE
+                (sentin8_has_scope('sentin8:holder:view-all') = FALSE
                     AND env_id = sentin8_current_env_id()
                     AND customer_id IN (
                       SELECT id FROM ledger.customers
                       WHERE sentin8_auth_user_id = sentin8_current_sentin8_auth_user_id()
                     ))
-                OR (sentin8_has_scope('holder:view-all')
+                OR (sentin8_has_scope('sentin8:holder:view-all')
                     AND sentin8_current_token_tp() = 'm2m'
                     AND env_id = sentin8_current_env_id())
                 -- Staff-override branch (isolation-design §10.1): the
@@ -1042,13 +1042,13 @@ DROP POLICY IF EXISTS flags_select ON ledger.flags;
 CREATE POLICY flags_select ON ledger.flags FOR SELECT USING (
             sentin8_context_initialized()
             AND (
-                (sentin8_has_scope('holder:view-all') = FALSE
+                (sentin8_has_scope('sentin8:holder:view-all') = FALSE
                     AND env_id = sentin8_current_env_id()
                     AND customer_id IN (
                       SELECT id FROM ledger.customers
                       WHERE sentin8_auth_user_id = sentin8_current_sentin8_auth_user_id()
                     ))
-                OR (sentin8_has_scope('holder:view-all')
+                OR (sentin8_has_scope('sentin8:holder:view-all')
                     AND sentin8_current_token_tp() = 'm2m'
                     AND env_id = sentin8_current_env_id())
             )
@@ -1073,13 +1073,13 @@ DROP POLICY IF EXISTS restriction_sets_select ON ledger.restriction_sets;
 CREATE POLICY restriction_sets_select ON ledger.restriction_sets FOR SELECT USING (
             sentin8_context_initialized()
             AND (
-                (sentin8_has_scope('holder:view-all') = FALSE
+                (sentin8_has_scope('sentin8:holder:view-all') = FALSE
                     AND env_id = sentin8_current_env_id()
                     AND customer_id IN (
                       SELECT id FROM ledger.customers
                       WHERE sentin8_auth_user_id = sentin8_current_sentin8_auth_user_id()
                     ))
-                OR (sentin8_has_scope('holder:view-all')
+                OR (sentin8_has_scope('sentin8:holder:view-all')
                     AND sentin8_current_token_tp() = 'm2m'
                     AND env_id = sentin8_current_env_id())
             )

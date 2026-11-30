@@ -21,22 +21,26 @@ use crate::handlers::{err_db, set_staff_override_context, set_tenant_context_ext
 
 /// Whether this caller is a CUSTOMER holder (scoped to their own records).
 ///
-/// `holder:view-all` is M2M-ONLY after Option A (§8), so `auth.is_holder()`
-/// - which is simply "lacks that scope" - answers TRUE for every staff token
-/// as well. Using it here classified bank operators as customers, which broke
-/// the operator path in a way that looked like a permissions bug: an admin
-/// opening an account on a customer's behalf was refused with
-/// "customer_id does not match the caller", because their STAFF user id
-/// resolved to their own `customers` row.
+/// The primitive is the SCOPE, not the token shape: a caller lacking
+/// `sentin8:holder:view-all` is a holder (the retail eBank user, a CIBA
+/// delegate). This deliberately matches `sentin8_auth_client::VerifiedClaims::is_holder`
+/// so the service layer and the RLS policies (`accounts_select`'s holder arm)
+/// classify callers the same way.
 ///
-/// Classify by WHAT the token identifies, exactly as `customers.rs` already
-/// does after the same migration:
-///   * a token carrying a `sentin8:Auth` user identity is STAFF-REALM - an
-///     operator, able to hold org roles and act for a customer;
-///   * anything else (customer sign-in, CIBA-delegated, M2M) is holder-scoped
-///     and may only touch its own records.
+/// The previous variant keyed on `sentin8_auth_user_uuid().is_none()` ("token
+/// identifies a user = staff-realm"). That is WRONG for the retail path: a
+/// customer sign-in token is a plain user `access` token, so it classified the
+/// eBank customer as staff and skipped ownership resolution, which left the
+/// new account row with `customer_id = NULL` and `INSERT ... RETURNING` died
+/// on `accounts_select` (the holder arm cannot match a NULL customer_id) with
+/// the famously opaque 42501. Staff callers keep their own paths
+/// (admin-ui forms, §10.1 env-override lists) and do not need this branch.
+///
+/// CIBA-delegated helpers (the teller's `act.sub` = the customer) are holders
+/// too: they lack the view-all scope, and `resolve_caller_customer_id` below
+/// resolves the CUSTOMER they are acting for via `acting_user_uuid()`.
 fn is_customer_holder(auth: &auth::AuthContext) -> bool {
-    auth.claims.sentin8_auth_user_uuid().is_none()
+    auth.claims.is_holder()
 }
 
 /// Resolve the caller's `customers.id` for holder-scoped callers.
@@ -57,25 +61,16 @@ async fn resolve_caller_customer_id(
     conn: &mut sqlx::PgConnection,
     auth: &auth::AuthContext,
 ) -> Option<Uuid> {
-    // Instrumented deliberately: a holder whose accounts list comes back
-    // empty has exactly three possible causes (not a holder, no user claim,
-    // no customer row), and without this line the ledger reports the same
-    // empty list for all three - which is how a token missing its user
-    // claim looks identical to a genuinely empty account. INFO (not debug):
-    // the fleet runs at info, and this exists to diagnose production-shaped
-    // failures.
-    tracing::info!(
-        is_holder = is_customer_holder(auth),
-        user_claim = ?auth.claims.sentin8_auth_user_uuid(),
-        "ledger: resolving caller customer"
-    );
-    if !is_customer_holder(auth) {
-        return None;
-    }
-    let user_id = auth.claims.sentin8_auth_user_uuid()?;
+    // The owner is the ACTING user: `sub` for a plain sign-in token,
+    // `act.sub` for a CIBA-delegated token (whose plain `sub` is the
+    // delegator's client id). Only `sentin8_auth_user_uuid()` was consulted
+    // before, so a delegated teller flow returned None and the app's
+    // account-open died with 403 "no customers row".
+    let user_id = auth.claims.acting_user_uuid()?;
 
     let row = sqlx::query_scalar::<_, Uuid>(
-        "SELECT id FROM customers WHERE sentin8_auth_user_id = $1 LIMIT 1",
+        "SELECT id FROM customers WHERE sentin8_auth_user_id = $1 AND env_id = \
+         sentin8_current_env_id() LIMIT 1",
     )
     .bind(user_id)
     .fetch_optional(conn)
@@ -691,8 +686,7 @@ pub async fn get_account(
             .bind(cid)
             .fetch_optional(&mut *conn)
             .await
-            .map_err(err_db)?
-            .ok_or((StatusCode::NOT_FOUND, "account not found".into()))?,
+            .map_err(err_db)?,
         }
     } else {
         sqlx::query(
@@ -706,8 +700,8 @@ pub async fn get_account(
         .fetch_optional(&mut *conn)
         .await
         .map_err(err_db)?
-        .ok_or((StatusCode::NOT_FOUND, "account not found".into()))?
     };
+    let row = row.ok_or_else(|| (StatusCode::NOT_FOUND, "account not found".to_string()))?;
     Ok(Json(row_to_account(&row)))
 }
 
@@ -940,7 +934,8 @@ pub async fn get_account_transactions(
             "SELECT customer_id FROM accounts WHERE id = $1 AND env_id = $2 AND account_type = 'customer' AND deleted_at IS NULL",
         )
         .bind(id).bind(a.env_id())
-        .fetch_optional(&mut *conn).await.map_err(err_db)?;
+        .fetch_optional(&mut *conn)
+        .await.map_err(err_db)?;
         if account_customer.is_none() || account_customer != caller_customer_id {
             return Ok(Json(Vec::new()));
         }
@@ -1037,7 +1032,8 @@ pub async fn get_account_statements(
             "SELECT customer_id FROM accounts WHERE id = $1 AND env_id = $2 AND account_type = 'customer' AND deleted_at IS NULL",
         )
         .bind(id).bind(a.env_id())
-        .fetch_optional(&mut *conn).await.map_err(err_db)?;
+        .fetch_optional(&mut *conn)
+        .await.map_err(err_db)?;
         if account_customer.is_none() || account_customer != caller_customer_id {
             return Ok(Json(Vec::new()));
         }

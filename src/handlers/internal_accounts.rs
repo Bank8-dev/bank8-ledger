@@ -67,8 +67,17 @@ pub async fn create_internal_account(
         sentin8::shield::EvalTarget::new("bank8:ledger:accounts:write"),
     )
     .await?;
+    // The MANAGED env, not the token's env.
+    //
+    // The token carries whichever env issued it (the STAFF env for an
+    // operator session), while the work belongs to the env named by the
+    // TLS-injected `x-sentin8-env-id` header - the same resolution every
+    // other write here uses. Stamping the token env left the RLS policy on
+    // `accounts` unsatisfied and the app's follow-up internal-account create
+    // answered 500 while the customer create itself succeeded.
+    let env_id = crate::handlers::resolve_org_env(&headers, uuid::Uuid::nil(), a.env_id());
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context_ext(&mut conn, a.env_id(), &a)
+    set_tenant_context_ext(&mut conn, env_id, &a)
         .await
         .map_err(err_db)?;
     let row = sqlx::query(
@@ -142,7 +151,9 @@ pub async fn list_internal_accounts(
     )
     .await?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context_ext(&mut conn, a.env_id(), &a)
+    // The MANAGED env (see create_internal_account): the token's env is
+    // whoever ISSUED it, the request targets the TLS-named env.
+    set_tenant_context_ext(&mut conn, crate::handlers::resolve_org_env(&headers, uuid::Uuid::nil(), a.env_id()), &a)
         .await
         .map_err(err_db)?;
     let rows = sqlx::query(
@@ -200,7 +211,9 @@ pub async fn get_internal_account(
     )
     .await?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context_ext(&mut conn, a.env_id(), &a)
+    // The MANAGED env (see create_internal_account): the token's env is
+    // whoever ISSUED it, the request targets the TLS-named env.
+    set_tenant_context_ext(&mut conn, crate::handlers::resolve_org_env(&headers, uuid::Uuid::nil(), a.env_id()), &a)
         .await
         .map_err(err_db)?;
     let row = sqlx::query(
