@@ -130,7 +130,15 @@ pub async fn set_tenant_context_ext(
         .bind(&auth.claims.scope)
         .bind(auth.is_platform_admin())
         .bind(auth.claims.is_env_admin())
-        .bind(auth.claims.sentin8_auth_user_uuid())
+        // The RLS holder arm matches `customers.sentin8_auth_user_id` against
+        // this. For a CIBA-DELEGATED token the plain `sub` is the DELEGATOR's
+        // client id and `sentin8_auth_user_uuid()` is None, so a delegated
+        // read stamped no owner and every holder policy evaluated false - the
+        // teller saw an empty account list for a customer who has accounts.
+        // `acting_user_uuid()` resolves the ACTING user (`act.sub` when
+        // delegated), which is exactly the customer whose rows the policies
+        // are supposed to admit.
+        .bind(auth.claims.acting_user_uuid())
         .execute(conn)
         .await
         .map(|_| ())

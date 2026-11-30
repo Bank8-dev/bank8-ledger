@@ -81,6 +81,34 @@ CREATE INDEX IF NOT EXISTS idx_ledger_accounts_customer ON ledger.accounts (cust
 CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_accounts_number
     ON ledger.accounts (env_id, account_number) WHERE account_number IS NOT NULL;
 
+-- Account-number allocation for one environment.
+--
+-- The number is unique PER ENV (`idx_ledger_accounts_number`), but the
+-- allocator's read must NOT be holder-scoped: a holder sees only their own
+-- accounts, so the second customer in an env computed the number the first
+-- already held and the INSERT failed on the unique index. SECURITY DEFINER
+-- keeps the read outside RLS while returning only the next number - the
+-- counter is bookkeeping, not customer data.
+CREATE OR REPLACE FUNCTION public.sentin8_next_account_number(p_env_id UUID)
+RETURNS TEXT
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ledger, public
+AS $$
+DECLARE
+    v_max TEXT;
+BEGIN
+    SELECT max(account_number) INTO v_max
+      FROM ledger.accounts
+     WHERE env_id = p_env_id
+       AND account_number IS NOT NULL
+       AND deleted_at IS NULL;
+    RETURN lpad(
+        (COALESCE(NULLIF(regexp_replace(COALESCE(v_max, '0'), '\D', '', 'g'), ''), '0')::BIGINT + 1)::TEXT,
+        10, '0');
+END;
+$$;
+
 -- Bank8:Ledger products table
 CREATE TABLE IF NOT EXISTS ledger.products (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),

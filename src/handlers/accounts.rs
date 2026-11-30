@@ -149,17 +149,25 @@ async fn next_account_number(
         .await
         .map_err(err_db)?;
 
-    let max_number: Option<String> = sqlx::query_scalar(
-        "SELECT max(account_number) FROM accounts
-          WHERE env_id = $1 AND account_number IS NOT NULL AND deleted_at IS NULL",
-    )
-    .bind(env_id)
-    .fetch_one(&mut *conn)
-    .await
-    .map_err(err_db)?;
-
-    let next: u64 = max_number.and_then(|n| n.parse::<u64>().ok()).unwrap_or(0) + 1;
-    Ok(format!("{next:010}"))
+    // The number is unique PER ENV (`idx_ledger_accounts_number` covers
+    // (env_id, account_number)), but this read runs under holder-scoped RLS -
+    // so a holder only sees THEIR OWN accounts and would compute the number
+    // already taken by another customer in the same env. That collided as
+    // `duplicate key value violates unique constraint
+    // "idx_ledger_accounts_number"` for the second customer in an env.
+    //
+    // Allocation is a service-side bookkeeping concern, not a data-exposure
+    // one: the caller learns nothing about the other rows except that their
+    // own new number does not collide. `sentin8_bypass_rls` is deliberately
+    // NOT used (it would disable the write-path policy too); instead the
+    // statement runs as a SECURITY DEFINER function that reads only the max,
+    // and the transaction-local staff-override stamp is not needed.
+    let next: String = sqlx::query_scalar("SELECT sentin8_next_account_number($1)")
+        .bind(env_id)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(err_db)?;
+    Ok(next)
 }
 
 /// `POST /v1/accounts` - create account (v1 legacy).
