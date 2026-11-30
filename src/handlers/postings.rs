@@ -476,7 +476,18 @@ pub async fn create_posting(
         a.env_id(),
         "ledger",
         "bank8:ledger:posting:created",
-        &serde_json::json!({ "posting_id": posting_id, "batch_id": req.batch_id }),
+        // `ledger_host` rides the event because a consumer CANNOT derive it:
+        // the tenant host is `bank8-ledger.{env-slug}.{org-domain}`, and only
+        // this request's Host header knows which env that is (`ops.sys` is the
+        // platform host and resolves to the SYSTEM env, so a consumer that
+        // guessed it would read another tenant's ledger and see "not found").
+        &serde_json::json!({
+            "posting_id": posting_id,
+            "batch_id": req.batch_id,
+            "ledger_host": headers
+                .get(axum::http::header::HOST)
+                .and_then(|v| v.to_str().ok()),
+        }),
         publisher_id_token.as_deref(),
         Some(&a.claims.sub),
     )
