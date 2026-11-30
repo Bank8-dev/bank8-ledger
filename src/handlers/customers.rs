@@ -260,7 +260,17 @@ pub async fn list_customers(
             ));
         }
     } else {
-        a.env_id()
+        // No explicit `?env_id=` - fall back to the env this REQUEST is for,
+        // not the env the token was issued in.
+        //
+        // A staff SSO token carries the STAFF env; the book being read is
+        // named by the TLS-injected `x-sentin8-env-id` header (the hostname
+        // the caller actually hit). Using `a.env_id()` here made the customer
+        // DIRECTORY read the staff env - so an operator saw one stale row and
+        // none of the customers they were looking at, and a spec that
+        // resolved "the" customer by email got the wrong environment's row.
+        // `resolve_org_env` is the same resolution every other read/write uses.
+        crate::handlers::resolve_org_env(&headers, uuid::Uuid::nil(), a.env_id())
     };
     // Scope by env_id - these explicit WHERE clauses are the primary
     // scoping; RLS is the backstop.

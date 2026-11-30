@@ -185,7 +185,25 @@ pub fn resolve_org_env(
 }
 
 /// Standard DB error → HTTP 500.
+///
+/// Logged, not just returned. A bare 500 with the message only in the response
+/// body leaves NOTHING in the service log, so "new row violates row-level
+/// security policy" had to be recovered from a Playwright assertion string -
+/// and any operator hitting the same path in production would see a 500 with
+/// no trace on the server at all. The class of the error and its message are
+/// both logged; the SQL state is what distinguishes RLS from a constraint.
 pub fn err_db(e: sqlx::Error) -> (axum::http::StatusCode, String) {
+    if let sqlx::Error::Database(ref db) = e {
+        tracing::warn!(
+            sqlstate = ?db.code(),
+            constraint = ?db.constraint(),
+            table = ?db.table(),
+            error = %db.message(),
+            "bank8:ledger: database error"
+        );
+    } else {
+        tracing::warn!(error = %e, "bank8:ledger: database error");
+    }
     (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
 }
 

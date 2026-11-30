@@ -223,10 +223,48 @@ pub async fn create_account(
     // ("new row violates row-level security policy"), which read like a
     // tenancy bug rather than a missing context.
     let env_id = crate::handlers::resolve_org_env(&headers, uuid::Uuid::nil(), a.env_id());
+    // Deliberately verbose while diagnosing the write path: an RLS rejection
+    // on `accounts` has exactly two possible causes - the header named no env
+    // (so the token's own staff env was stamped) or it named the wrong one -
+    // and without this line both look like "tenancy is broken". DEBUG level:
+    // it fires on every account create, so it must not pollute the fleet's
+    // info-level logs; switch the fleet to debug when chasing this class.
+    tracing::debug!(
+        header_env = ?headers.get("x-sentin8-env-id").and_then(|v| v.to_str().ok()),
+        token_env = %a.env_id(),
+        effective_env = %env_id,
+        auth_user_claim = ?a.claims.sentin8_auth_user_uuid(),
+        customer = ?req.customer_id,
+        "ledger: create_account tenant context"
+    );
     let mut conn = state.pool.begin().await.map_err(err_db)?;
     set_tenant_context_ext(&mut conn, env_id, &a)
         .await
         .map_err(err_db)?;
+    // Read back what the SESSION actually has, not what we believe we set.
+    // Every argument could be correct and the context still wrong - a
+    // positional argument landing in the wrong parameter, or a session-level
+    // default overriding the transaction stamp - and the RLS error names only
+    // the table. This makes the divergence visible in one line.
+    let ctx = sqlx::query(
+        "SELECT sentin8_current_env_id() AS env,
+                sentin8_context_initialized() AS init,
+                sentin8_has_scope('holder:view-all') AS view_all,
+                COALESCE(sentin8_current_sentin8_auth_user_id()::text,'-') AS auth_user,
+                COALESCE(current_setting('app.bypass_rls', true),'-') AS bypass",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(err_db)?;
+    tracing::debug!(
+        ctx_env = %ctx.get::<uuid::Uuid, _>("env"),
+        ctx_init = ctx.get::<bool, _>("init"),
+        ctx_view_all = ctx.get::<bool, _>("view_all"),
+        ctx_auth_user = ctx.get::<String, _>("auth_user"),
+        ctx_bypass = ctx.get::<String, _>("bypass"),
+        wanted_env = %env_id,
+        "ledger: create_account EFFECTIVE context"
+    );
     // DB constraint allows: active, closed, frozen. Customer accounts start
     // as "active" (the account is immediately usable). Internal accounts
     // also start as "active".
