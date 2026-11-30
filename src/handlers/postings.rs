@@ -14,7 +14,7 @@
 //! - Dry run support (skip commit, events, balance updates)
 
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     Json,
 };
@@ -692,6 +692,14 @@ pub async fn get_posting(
         balances: vec![],
     }))
 }
+/// Query parameters for the posting-instructions read.
+///
+/// `env_id` names the tenant the posting belongs to and is honoured only for a
+/// certificate-authenticated platform workload (see `get_posting_instructions`).
+#[derive(Debug, Deserialize, ToSchema, Default)]
+pub struct ReadPostingQuery {
+    pub env_id: Option<String>,
+}
 
 /// `GET /v1/postings/{id}/instructions` - list instructions in a batch.
 #[utoipa::path(
@@ -705,10 +713,12 @@ pub async fn get_posting(
     security(("bank8:ledger:postings:read" = [])),
     tag = "ledger",
 )]
+
 pub async fn get_posting_instructions(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
+    Query(q): Query<ReadPostingQuery>,
 ) -> Result<Json<Vec<serde_json::Value>>, (StatusCode, String)> {
     let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
@@ -718,8 +728,24 @@ pub async fn get_posting_instructions(
         sentin8::shield::EvalTarget::new("bank8:ledger:postings:read"),
     )
     .await?;
+
+    // The read env is the POSTING's env, not the caller's token env. A
+    // platform worker (m2m certificate identity) carries the system env, so
+    // deriving the tenant from the token read a different tenant entirely and
+    // answered an empty instruction list for a posting that plainly exists -
+    // which silently killed the accounting journal projection.
+    //
+    // Only a certificate-authenticated platform workload may name another
+    // tenant: an m2m/delegated token declares the env, a user token may only
+    // ever read its own. Omitting `env_id` keeps the caller's env, so every
+    // existing in-app read is unchanged.
+    let env_id = match (&a.workload, q.env_id.as_deref()) {
+        (Some(_), Some(h)) => Uuid::parse_str(h)
+            .map_err(|_| (StatusCode::BAD_REQUEST, "env_id is not a uuid".into()))?,
+        _ => a.env_id(),
+    };
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context(&mut conn, a.env_id())
+    set_tenant_context(&mut conn, env_id)
         .await
         .map_err(err_db)?;
     let rows = sqlx::query(
