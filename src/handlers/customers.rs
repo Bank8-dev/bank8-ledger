@@ -506,7 +506,13 @@ pub async fn link_auth(
     )
     .await?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context(&mut conn, a.env_id())
+    // Same env resolution as create_customer: a staff SSO token carries the
+    // STAFF env, but the row was written to the REQUEST env (the TLS
+    // `x-sentin8-env-id` header). Using `a.env_id()` here looked in the staff
+    // env and matched 0 rows -> `fetch_one` 500 "no rows returned". Resolve the
+    // request env so link-auth updates the row create_customer just wrote.
+    let effective_env = crate::handlers::resolve_org_env(&headers, uuid::Uuid::nil(), a.env_id());
+    set_tenant_context_ext(&mut conn, effective_env, &a)
         .await
         .map_err(err_db)?;
     // Reject if the Auth user is already linked to a different customer.
@@ -514,7 +520,7 @@ pub async fn link_auth(
         r#"SELECT id FROM customers
             WHERE env_id = $1 AND sentin8_auth_user_id = $2 AND id <> $3"#,
     )
-    .bind(a.env_id())
+    .bind(effective_env)
     .bind(req.sentin8_auth_user_id)
     .bind(id)
     .fetch_optional(&mut *conn)
@@ -538,7 +544,7 @@ pub async fn link_auth(
     )
     .bind(id)
     .bind(req.sentin8_auth_user_id)
-    .bind(a.env_id())
+    .bind(effective_env)
     .bind(req.display_name.as_deref().unwrap_or(""))
     .bind(req.email.as_deref().unwrap_or(""))
     .fetch_one(&mut *conn)
@@ -547,7 +553,7 @@ pub async fn link_auth(
     let customer = row_to_customer(&row);
     super::emit_event(
         &state.pool,
-        a.env_id(),
+        effective_env,
         "bank8:ledger:customer:authlinked",
         serde_json::json!({ "customer_id": id, "sentin8_auth_user_id": req.sentin8_auth_user_id }),
     )
@@ -598,7 +604,9 @@ pub async fn update_customer(
     )
     .await?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context_ext(&mut conn, a.env_id(), &a)
+    // Resolve the REQUEST env, not the staff token env - see create_customer.
+    let effective_env = crate::handlers::resolve_org_env(&headers, uuid::Uuid::nil(), a.env_id());
+    set_tenant_context_ext(&mut conn, effective_env, &a)
         .await
         .map_err(err_db)?;
     let row = sqlx::query(
@@ -614,14 +622,14 @@ pub async fn update_customer(
     .bind(req.display_name.as_deref())
     .bind(req.email.as_deref())
     .bind(req.phone.as_deref())
-    .bind(a.env_id())
+    .bind(effective_env)
     .fetch_optional(&mut *conn)
     .await
     .map_err(err_db)?
     .ok_or((StatusCode::NOT_FOUND, format!("customer {id} not found")))?;
     super::emit_event(
         &state.pool,
-        a.env_id(),
+        effective_env,
         "bank8:ledger:customer:updated",
         serde_json::json!({ "customer_id": id, "fields_changed": ["profile"] }),
     )
