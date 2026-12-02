@@ -44,6 +44,16 @@ const M2M_GRANTS: &[M2mGrant] = &[
             "sentin8:bus:consume",
             "bank8:ledger:admin",
             "sentin8:stat:measure",
+            // CERTFREE-4F: the contract-simulation and hook lanes
+            // (`/v1/contracts/simulate`, post-posting republish) present the
+            // `ledger` workload certificate to Sentin8:Func. Func's handlers
+            // gate on these scopes, so without them every simulation answers
+            // `Func HTTP error: status 403 Forbidden`. `func:execute` is the
+            // grant for the execute routes; `func:write` is required because
+            // the execute policy set also admits write-holders and Func's
+            // upload/validate path is reached on the same identity.
+            "sentin8:func:execute",
+            "sentin8:func:write",
         ],
     },
     // The runtime DCR call sites pass the bare short name (`ledger`
@@ -57,6 +67,11 @@ const M2M_GRANTS: &[M2mGrant] = &[
             "sentin8:bus:consume",
             "bank8:ledger:admin",
             "sentin8:stat:measure",
+            // Same grant as `bank8:ledger` above: the func client is built
+            // with the SHORT workload name, and the gate looks up the exact
+            // client_name, so both spellings must carry the func scopes.
+            "sentin8:func:execute",
+            "sentin8:func:write",
         ],
     },
     // Shell audit-journal pusher workload (audit crate §6.8; boot step 8c).

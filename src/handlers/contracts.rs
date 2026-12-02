@@ -12,7 +12,7 @@
 //! - supervisor contracts (cross-account contracts with member accounts).
 
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     Json,
 };
@@ -228,6 +228,87 @@ fn default_hook() -> String {
     "pre_posting".into()
 }
 
+/// The env a CLI/platform caller targets (`?target_env_id=<uuid>`) - the
+/// same contract func, storage and every env-scoped admin API honour.
+/// Absent → the caller's own env (the app-BFF lane: the session token IS
+/// env-scoped). Present and equal to the token env → the same thing.
+/// Present and DIFFERENT → the caller must hold an admin scope
+/// (`sentin8:sys:admin`/`org:admin`/`env:admin` - the storage
+/// resolve_env_id contract) or be an enrolled func-granted m2m workload;
+/// otherwise 403. A malformed id is a 400; an authorized id that names no
+/// env in `sys.environments` is a 404 - never an empty 200, because the
+/// env decides which book the simulation addresses.
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams, ToSchema)]
+pub struct TargetEnvQuery {
+    /// Target env (RLS context); omitted = the caller's own env.
+    #[serde(default)]
+    pub target_env_id: Option<String>,
+}
+
+/// Resolve and AUTHORIZE the tenant env for a request (see
+/// [`TargetEnvQuery`]). Platform-wide tenancy contract; func's tenancy.rs
+/// is the reference implementation. The existence check rides Sys's
+/// tenant-snapshot API (`GET /v1/tenants/{env_id}`) via the
+/// cert-presenting `bank8-ledger-sys` workload - the sanctioned
+/// cross-service read (VDC §VDC.5): the vertical DB carries no `sys`
+/// schema, and the snapshot ALSO 404s when the ledger's own service is
+/// not enabled in the target env, so a phantom or dark env is refused
+/// fail-closed. A cross-env call is rare (the CLI lane), so the round
+/// trip is paid only there; the own-env path is trusted (the
+/// token/hostname resolved it, not the caller).
+pub(crate) async fn resolve_target_env(
+    a: &crate::auth::AuthContext,
+    q: &TargetEnvQuery,
+) -> Result<uuid::Uuid, (StatusCode, String)> {
+    let own = a.env_id();
+    let requested = q.target_env_id.as_deref();
+    let env = match requested {
+        None => own,
+        Some(s) => {
+            let e = uuid::Uuid::parse_str(s).map_err(|err| {
+                (StatusCode::BAD_REQUEST, format!("invalid target_env_id: {err}"))
+            })?;
+            if e == own {
+                return Ok(own);
+            }
+            // Cross-env: an admin scope or an enrolled func-granted m2m
+            // workload (the contract-simulation lane presents the
+            // `ledger` workload certificate to Func).
+            let m2m_granted = a
+                .workload
+                .as_ref()
+                .map(|w| {
+                    w.scopes.iter().any(|s| {
+                        s.starts_with("sentin8:func:")
+                            && (s.ends_with(":write") || s.ends_with(":execute"))
+                    })
+                })
+                .unwrap_or(false);
+            let authorized = a.claims.is_platform_admin()
+                || a.claims.is_org_admin()
+                || a.claims.is_env_admin()
+                || m2m_granted;
+            if !authorized {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    "caller has no role in the target environment".into(),
+                ));
+            }
+            e
+        }
+    };
+    // The env must exist and the ledger must be enabled in it - Sys is
+    // the source of truth (the snapshot is fail-closed and scoped).
+    match crate::tenant_snapshot::env_org_id(env).await {
+        Ok(Some(_)) => Ok(env),
+        Ok(None) => Err((
+            StatusCode::NOT_FOUND,
+            format!("target environment {env} not found"),
+        )),
+        Err(e) => Err((StatusCode::BAD_GATEWAY, format!("env lookup: {e}"))),
+    }
+}
+
 /// `POST /v1/contracts:simulate` - execute a module hook against synthetic
 /// account state . Calls Sentin8:Func `POST /v1/modules/{id}/execute`
 /// with a mock host-function context; **no persistence occurs** - the raw
@@ -247,6 +328,7 @@ fn default_hook() -> String {
 pub async fn simulate_contract(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(teq): Query<TargetEnvQuery>,
     Json(req): Json<SimulateContractRequest>,
 ) -> Result<Json<JsonValue>, (StatusCode, String)> {
     let a = auth::verify_token(&state.config, &headers).await?;
@@ -257,6 +339,12 @@ pub async fn simulate_contract(
         sentin8::shield::EvalTarget::new("bank8:ledger:postings:write"),
     )
     .await?;
+    // The tenant env is the caller's own unless a platform caller names
+    // one (`?target_env_id`) - the CLI lane rides this param because the
+    // ops hostname resolves to the SYSTEM env. Without it the simulation
+    // ran in the platform env: the ledger's own RLS saw no rows and the
+    // Func call asked Func for a module in an env it was never in (404).
+    let env_id = resolve_target_env(&a, &teq).await?;
     if state.config.sentin8_func_url.is_empty() {
         return Err((
             StatusCode::SERVICE_UNAVAILABLE,
@@ -283,10 +371,11 @@ pub async fn simulate_contract(
         "account": req.account,
         "parameters": req.parameters,
         "input": req.input,
-        "env_id": a.env_id(),
+        "env_id": env_id,
     });
     let result = crate::func_hooks::call_hook_raw(
         &client,
+        env_id,
         &req.module_id,
         &req.hook,
         ctx,
@@ -326,7 +415,13 @@ pub struct ContractModuleResponse {
 }
 
 /// `GET /v1/contract-modules` - contract module catalog (Func modules
-/// registered per product; sourced from the products' contract_modules field).
+/// registered per product; sourced from `product_versions_ext.contract_modules`
+/// on each product's CURRENT version).
+///
+/// The column is NOT on `ledger.products` - that table carries `modules` (the
+/// product-behaviour module list). Contract modules are per-VERSION, which is
+/// what makes them pinnable, so the catalog joins through `products.version`
+/// to the version row that is actually live.
 #[utoipa::path(
     get,
     path = "/v1/contract-modules",
@@ -353,9 +448,19 @@ pub async fn list_contract_modules(
     set_tenant_context(&mut conn, a.env_id())
         .await
         .map_err(err_db)?;
+    // Join the LIVE version: `products.version` is the current version number,
+    // and a product version's contract modules live on the ext row. A product
+    // whose current version has no ext row (or no contract modules) contributes
+    // nothing, which is why the filter is on the ext column.
     let rows = sqlx::query(
-        r#"SELECT id, contract_modules FROM products
-            WHERE env_id = $1 AND contract_modules IS NOT NULL"#,
+        r#"SELECT p.id AS product_id, pve.contract_modules
+             FROM products p
+             JOIN product_versions_ext pve
+               ON pve.product_id = p.id
+              AND pve.env_id = p.env_id
+              AND pve.version_number = p.version
+            WHERE p.env_id = $1
+              AND pve.contract_modules IS NOT NULL"#,
     )
     .bind(a.env_id())
     .fetch_all(&mut *conn)
@@ -363,7 +468,7 @@ pub async fn list_contract_modules(
     .map_err(err_db)?;
     let mut modules: Vec<ContractModuleResponse> = Vec::new();
     for r in &rows {
-        let product_id: Uuid = r.get("id");
+        let product_id: Uuid = r.get("product_id");
         let cms: JsonValue = r
             .get::<Option<JsonValue>, _>("contract_modules")
             .unwrap_or_else(|| serde_json::json!([]));

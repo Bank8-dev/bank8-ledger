@@ -23,6 +23,7 @@ use sentin8_func_sdk::client::{CallbackConfig, ExecuteRequest, FuncClient};
 /// second execution; callers pass the domain event/instruction id.
 pub async fn call_hook(
     client: &FuncClient,
+    env_id: uuid::Uuid,
     module_id: &str,
     hook: &str,
     context: serde_json::Value,
@@ -51,7 +52,12 @@ pub async fn call_hook(
         callback_config: cb,
         idempotency_key,
     };
+    // `env_id` is the env the MODULE lives in (func DESIGN §5). The product's
+    // `sentin8_func_version_id` was read inside that env, so Func must resolve
+    // the module there too - otherwise a hook that exists answers 404.
     let result = client
+        .clone()
+        .with_target_env(env_id.to_string())
         .execute(module_id, &req)
         .await
         .map_err(|e| format!("func execute {hook}: {e}"))?;
@@ -63,6 +69,7 @@ pub async fn call_hook(
 /// same proxy-back pipeline). Same behavior, clearer call-site intent.
 pub async fn call_hook_raw(
     client: &FuncClient,
+    env_id: uuid::Uuid,
     module_id: &str,
     hook: &str,
     context: serde_json::Value,
@@ -73,6 +80,7 @@ pub async fn call_hook_raw(
 ) -> Result<serde_json::Value, String> {
     call_hook(
         client,
+        env_id,
         module_id,
         hook,
         context,
@@ -112,6 +120,7 @@ pub async fn republish_post_posting(
     let ctx = post_posting_context(pid, posting_id, 0);
     match call_hook(
         &client,
+        env_id,
         module_id,
         "post_posting",
         ctx,
