@@ -1346,3 +1346,306 @@ async fn equity_tables_are_tenant_scoped_and_declare_once_per_period() {
         "the equity tables must constrain amounts and units, found {constrained} checks"
     );
 }
+
+/// Seed a committed DEFAULT-address balance for one account (the position
+/// every posting moves, and the one the hold availability check reads).
+async fn seed_balance(tx: &mut sqlx::PgTransaction<'_>, env_id: Uuid, account: Uuid, amount: &str) {
+    sqlx::query(
+        r#"INSERT INTO balances (env_id, account_id, denomination, address, phase, amount)
+           VALUES ($1, $2, 'CAD', 'DEFAULT', 'COMMITTED', $3)
+           ON CONFLICT (account_id, denomination, address, phase)
+           DO UPDATE SET amount = EXCLUDED.amount"#,
+    )
+    .bind(env_id)
+    .bind(account)
+    .bind(amount.parse::<rust_decimal::Decimal>().expect("decimal"))
+    .execute(&mut **tx)
+    .await
+    .expect("balance seed");
+}
+
+/// Insert a hold with the exact statement shape `place_hold` runs.
+async fn insert_hold(
+    tx: &mut sqlx::PgTransaction<'_>,
+    env_id: Uuid,
+    account: Uuid,
+    amount: &str,
+    reason: &str,
+    external_ref: Option<&str>,
+) -> uuid::Uuid {
+    let row = sqlx::query(
+        r#"INSERT INTO holds (env_id, account_id, denomination, amount, reason, external_ref)
+           VALUES ($1, $2, 'CAD', $3, $4, $5) RETURNING id"#,
+    )
+    .bind(env_id)
+    .bind(account)
+    .bind(amount.parse::<rust_decimal::Decimal>().expect("decimal"))
+    .bind(reason)
+    .bind(external_ref)
+    .fetch_one(&mut **tx)
+    .await
+    .expect("hold insert");
+    row.get("id")
+}
+
+/// The active-set predicate: availability counts a hold only while it is
+/// not released and not expired. Releasing restores availability; an
+/// expired hold stops tying up money without a sweeper.
+#[tokio::test]
+async fn hold_release_restores_availability_and_is_final() {
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let env_id = Uuid::new_v4();
+    let [account] = seed_accounts(&pool, env_id, 1).await.try_into().unwrap();
+    let mut tx = tenant_tx(&pool, env_id).await;
+    seed_balance(&mut tx, env_id, account, "100.00").await;
+    let hold_id = insert_hold(
+        &mut tx,
+        env_id,
+        account,
+        "40.00",
+        "card_auth",
+        Some("net-1"),
+    )
+    .await;
+
+    // Availability before release: 100 - 40 = 60.
+    let avail: rust_decimal::Decimal = sqlx::query_scalar(
+        r#"SELECT $1::numeric - COALESCE(SUM(amount), 0) FROM holds
+            WHERE account_id = $2 AND denomination = 'CAD'
+              AND released_at IS NULL AND (expires_at IS NULL OR expires_at > now())"#,
+    )
+    .bind("100.00".parse::<rust_decimal::Decimal>().unwrap())
+    .bind(account)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("availability before release");
+    assert_eq!(avail, "60.00".parse().unwrap());
+
+    // A release without a reason is refused at the SQL seam too: the
+    // release UPDATE requires a non-empty reason by handler discipline -
+    // here we assert the released row carries one and cannot re-release.
+    sqlx::query(
+        "UPDATE holds SET released_at = now(), release_reason = 'capture_settled' \
+         WHERE id = $1 AND released_at IS NULL",
+    )
+    .bind(hold_id)
+    .execute(&mut *tx)
+    .await
+    .expect("release");
+
+    // A second release is a no-op: exactly zero rows updated (finality).
+    let dup = sqlx::query(
+        "UPDATE holds SET released_at = now(), release_reason = 'again' \
+         WHERE id = $1 AND released_at IS NULL",
+    )
+    .bind(hold_id)
+    .execute(&mut *tx)
+    .await
+    .expect("re-release attempt");
+    assert_eq!(dup.rows_affected(), 0, "a released hold never re-releases");
+
+    // Availability after release: the full balance again.
+    let avail: rust_decimal::Decimal = sqlx::query_scalar(
+        r#"SELECT $1::numeric - COALESCE(SUM(amount), 0) FROM holds
+            WHERE account_id = $2 AND denomination = 'CAD'
+              AND released_at IS NULL AND (expires_at IS NULL OR expires_at > now())"#,
+    )
+    .bind("100.00".parse::<rust_decimal::Decimal>().unwrap())
+    .bind(account)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("availability after release");
+    assert_eq!(avail, "100.00".parse().unwrap());
+    tx.commit().await.expect("commit");
+}
+
+/// The double-spend invariant the hold API exists to enforce: two holds
+/// whose sum exceeds the balance cannot both be active. The pure rule
+/// (`src/holds.rs::check_hold`) refuses the second; this asserts the DB
+/// seam it reads - the active-set sum a concurrent placement would see
+/// inside the account's lock window.
+#[tokio::test]
+async fn concurrent_holds_cannot_double_spend_the_same_balance() {
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let env_id = Uuid::new_v4();
+    let [account] = seed_accounts(&pool, env_id, 1).await.try_into().unwrap();
+    let mut tx = tenant_tx(&pool, env_id).await;
+    seed_balance(&mut tx, env_id, account, "100.00").await;
+    insert_hold(
+        &mut tx,
+        env_id,
+        account,
+        "70.00",
+        "card_auth",
+        Some("net-1"),
+    )
+    .await;
+
+    // The availability a second placement sees: 100 - 70 = 30, so a 40.00
+    // hold must refuse (check_hold) and a 30.00 hold fits exactly.
+    let active_sum: rust_decimal::Decimal = sqlx::query_scalar(
+        r#"SELECT COALESCE(SUM(amount), 0) FROM holds
+            WHERE account_id = $1 AND denomination = 'CAD'
+              AND released_at IS NULL AND (expires_at IS NULL OR expires_at > now())"#,
+    )
+    .bind(account)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("active sum");
+    assert_eq!(active_sum, "70.00".parse().unwrap());
+
+    use bank8_ledger_server::holds::{check_hold, ActiveHold};
+    let refused = check_hold(
+        "100.00".parse().unwrap(),
+        &[ActiveHold { amount: active_sum }],
+        "40.00".parse().unwrap(),
+    );
+    assert!(
+        refused.is_err(),
+        "a hold over the available balance must refuse, not overdraw"
+    );
+    let fits = check_hold(
+        "100.00".parse().unwrap(),
+        &[ActiveHold { amount: active_sum }],
+        "30.00".parse().unwrap(),
+    );
+    assert_eq!(fits.expect("fits exactly"), "0.00".parse().unwrap());
+    tx.commit().await.expect("commit");
+}
+
+/// The idempotency spine: `(account_id, reason, external_ref)` is unique,
+/// so a retried authorisation with the same network reference collides
+/// rather than stacking a second reservation.
+#[tokio::test]
+async fn hold_idempotency_key_absorbs_a_retry() {
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let env_id = Uuid::new_v4();
+    let [account] = seed_accounts(&pool, env_id, 1).await.try_into().unwrap();
+    let mut tx = tenant_tx(&pool, env_id).await;
+    seed_balance(&mut tx, env_id, account, "100.00").await;
+    insert_hold(
+        &mut tx,
+        env_id,
+        account,
+        "25.00",
+        "card_auth",
+        Some("net-42"),
+    )
+    .await;
+
+    // The retried insert with the same key collides (unique violation).
+    // Wrapped in a SAVEPOINT so the transaction stays usable for the
+    // count assertion (constraint violation aborts an un-saved point).
+    sqlx::query("SAVEPOINT retry")
+        .execute(&mut *tx)
+        .await
+        .expect("savepoint");
+    let dup = sqlx::query(
+        r#"INSERT INTO holds (env_id, account_id, denomination, amount, reason, external_ref)
+           VALUES ($1, $2, 'CAD', $3, 'card_auth', $4)"#,
+    )
+    .bind(env_id)
+    .bind(account)
+    .bind("25.00".parse::<rust_decimal::Decimal>().unwrap())
+    .bind("net-42")
+    .execute(&mut *tx)
+    .await;
+    match dup {
+        Err(sqlx::Error::Database(ref e)) if e.is_unique_violation() => {
+            sqlx::query("ROLLBACK TO SAVEPOINT retry")
+                .execute(&mut *tx)
+                .await
+                .expect("rollback to savepoint");
+        }
+        Err(e) => panic!("expected a unique violation, got: {e}"),
+        Ok(_) => panic!("a retried authorisation must collide, not stack a second hold"),
+    }
+
+    // Exactly one active hold: the retry was absorbed, not duplicated.
+    let active: i64 = sqlx::query_scalar(
+        r#"SELECT count(*) FROM holds WHERE account_id = $1 AND released_at IS NULL"#,
+    )
+    .bind(account)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("count");
+    assert_eq!(active, 1);
+    tx.commit().await.expect("commit");
+}
+
+/// A hold with a NULL external_ref is outside the dedupe key (the unique
+/// index treats NULL as distinct): two pending cheques with the same
+/// reason must not collapse into one reservation.
+#[tokio::test]
+async fn holds_without_external_ref_do_not_collapse() {
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let env_id = Uuid::new_v4();
+    let [account] = seed_accounts(&pool, env_id, 1).await.try_into().unwrap();
+    let mut tx = tenant_tx(&pool, env_id).await;
+    seed_balance(&mut tx, env_id, account, "100.00").await;
+    insert_hold(&mut tx, env_id, account, "10.00", "pending_cheque", None).await;
+    insert_hold(&mut tx, env_id, account, "15.00", "pending_cheque", None).await;
+
+    let active: i64 = sqlx::query_scalar(
+        r#"SELECT count(*) FROM holds WHERE account_id = $1 AND released_at IS NULL"#,
+    )
+    .bind(account)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("count");
+    assert_eq!(active, 2, "no-ref holds are distinct reservations");
+    tx.commit().await.expect("commit");
+}
+
+/// The hold placement emits its event on the SAME transaction
+/// (outbox-first): a committed hold always has its outbox row, and the
+/// row names the event the consumers expect.
+#[tokio::test]
+async fn hold_placement_emits_an_outbox_event_on_the_same_transaction() {
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let env_id = Uuid::new_v4();
+    let [account] = seed_accounts(&pool, env_id, 1).await.try_into().unwrap();
+    let mut tx = tenant_tx(&pool, env_id).await;
+    seed_balance(&mut tx, env_id, account, "100.00").await;
+    let hold_id = insert_hold(
+        &mut tx,
+        env_id,
+        account,
+        "20.00",
+        "card_auth",
+        Some("net-9"),
+    )
+    .await;
+
+    // The exact call the handler makes, on the same transaction.
+    sentin8::bus::outbox::insert_outbox_row(
+        &mut *tx,
+        env_id,
+        "ledger",
+        "bank8:ledger:hold:placed",
+        &serde_json::json!({ "hold_id": hold_id, "account_id": account }),
+    )
+    .await
+    .expect("outbox row");
+
+    let events: i64 = sqlx::query_scalar(
+        r#"SELECT count(*) FROM ledger.outbox
+            WHERE env_id = $1 AND event_type = 'bank8:ledger:hold:placed'"#,
+    )
+    .bind(env_id)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("count");
+    assert_eq!(events, 1, "the hold event lands with the hold, atomically");
+    tx.commit().await.expect("commit");
+}

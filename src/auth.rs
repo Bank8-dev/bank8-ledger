@@ -50,8 +50,8 @@ pub async fn verify(
     config: &LedgerConfig,
     headers: &HeaderMap,
 ) -> Result<AuthContext, (StatusCode, String)> {
-    let has_bearer = headers.contains_key(http::header::AUTHORIZATION)
-        || headers.contains_key("authorization");
+    let has_bearer =
+        headers.contains_key(http::header::AUTHORIZATION) || headers.contains_key("authorization");
     if !has_bearer {
         if let Some(workload) =
             sentin8::auth::client::resolve_workload_identity(registry, headers).await?

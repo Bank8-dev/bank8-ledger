@@ -37,8 +37,12 @@ use crate::handlers;
         handlers::accounts::update_account,
         handlers::accounts::get_account_balances,
         handlers::accounts::get_account_transactions,
-        handlers::accounts::get_account_statements,
-        // ── Products ───────────────────────────────────────────────────
+        handlers::accounts::get_account_statements,        // ── Holds ─────────────────────────────────────────────────────
+        handlers::holds::place_hold,
+        handlers::holds::get_hold,
+        handlers::holds::release_hold,
+        handlers::holds::list_account_holds,
+        handlers::holds::get_account_availability,        // ── Products ───────────────────────────────────────────────────
         handlers::products::create_product,
         handlers::products::list_products,
         handlers::products::get_product,

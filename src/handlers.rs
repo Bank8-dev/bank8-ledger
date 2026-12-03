@@ -58,6 +58,7 @@ pub mod bulk_batches;
 pub mod calendar;
 pub mod contracts;
 pub mod eod;
+pub mod holds;
 pub mod internal_accounts;
 pub mod journal;
 pub mod parameters_ext;

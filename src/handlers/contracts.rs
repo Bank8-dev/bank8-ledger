@@ -266,7 +266,10 @@ pub(crate) async fn resolve_target_env(
         None => own,
         Some(s) => {
             let e = uuid::Uuid::parse_str(s).map_err(|err| {
-                (StatusCode::BAD_REQUEST, format!("invalid target_env_id: {err}"))
+                (
+                    StatusCode::BAD_REQUEST,
+                    format!("invalid target_env_id: {err}"),
+                )
             })?;
             if e == own {
                 return Ok(own);

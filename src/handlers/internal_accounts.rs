@@ -153,9 +153,13 @@ pub async fn list_internal_accounts(
     let mut conn = state.pool.begin().await.map_err(err_db)?;
     // The MANAGED env (see create_internal_account): the token's env is
     // whoever ISSUED it, the request targets the TLS-named env.
-    set_tenant_context_ext(&mut conn, crate::handlers::resolve_org_env(&headers, uuid::Uuid::nil(), a.env_id()), &a)
-        .await
-        .map_err(err_db)?;
+    set_tenant_context_ext(
+        &mut conn,
+        crate::handlers::resolve_org_env(&headers, uuid::Uuid::nil(), a.env_id()),
+        &a,
+    )
+    .await
+    .map_err(err_db)?;
     let rows = sqlx::query(
         r#"SELECT a.id, a.nickname, a.product_type, a.denomination, a.status,
                   b.amount AS current_balance
@@ -213,9 +217,13 @@ pub async fn get_internal_account(
     let mut conn = state.pool.begin().await.map_err(err_db)?;
     // The MANAGED env (see create_internal_account): the token's env is
     // whoever ISSUED it, the request targets the TLS-named env.
-    set_tenant_context_ext(&mut conn, crate::handlers::resolve_org_env(&headers, uuid::Uuid::nil(), a.env_id()), &a)
-        .await
-        .map_err(err_db)?;
+    set_tenant_context_ext(
+        &mut conn,
+        crate::handlers::resolve_org_env(&headers, uuid::Uuid::nil(), a.env_id()),
+        &a,
+    )
+    .await
+    .map_err(err_db)?;
     let row = sqlx::query(
         r#"SELECT a.id, a.nickname, a.product_type, a.denomination, a.status,
                   b.amount AS current_balance

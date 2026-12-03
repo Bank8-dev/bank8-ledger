@@ -503,6 +503,63 @@
         ]
       }
     },
+    "/v1/accounts/{id}/availability": {
+      "get": {
+        "tags": [
+          "holds"
+        ],
+        "summary": "`GET /v1/accounts/{id}/availability` - the spendable summary.",
+        "description": "What the customer can actually spend: the committed balance at the\nDEFAULT address less every active hold, floored at zero\n(`src/holds.rs::available`). This is the number every \"can I afford\nthis\" decision must use; using the raw balance is how an account gets\nspent twice.\n\n# Errors\n`404` when the account is not the holder caller's own.",
+        "operationId": "get_account_availability",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Account id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "denomination",
+            "in": "query",
+            "description": "Defaults to the account's denomination",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Availability summary",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AvailabilityResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Missing bank8:ledger:holds:read"
+          },
+          "404": {
+            "description": "Account not found or not the holder's own"
+          }
+        },
+        "security": [
+          {
+            "bank8:ledger:holds:read": []
+          }
+        ]
+      }
+    },
     "/v1/accounts/{id}/balances": {
       "get": {
         "tags": [
@@ -697,6 +754,66 @@
         "security": [
           {
             "bank8:ledger:accounts:write": []
+          }
+        ]
+      }
+    },
+    "/v1/accounts/{id}/holds": {
+      "get": {
+        "tags": [
+          "holds"
+        ],
+        "summary": "`GET /v1/accounts/{id}/holds` - the holds on one account, newest first.",
+        "description": "`?active_only=true` narrows the list to the set the availability\ncalculation counts (not released, not expired) - the card-authorisation\nview; the default returns history too, which is what a dispute\ninvestigation needs.\n\n# Errors\n`404` when the account is not the holder caller's own.",
+        "operationId": "list_account_holds",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Account id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "active_only",
+            "in": "query",
+            "description": "Only not-released, not-expired holds",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Holds for the account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/HoldResponse"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Missing bank8:ledger:holds:read"
+          },
+          "404": {
+            "description": "Account not the holder's own"
+          }
+        },
+        "security": [
+          {
+            "bank8:ledger:holds:read": []
           }
         ]
       }
@@ -3006,7 +3123,8 @@
         "tags": [
           "ledger"
         ],
-        "summary": "`GET /v1/contract-modules` - contract module catalog (Func modules\nregistered per product; sourced from the products' contract_modules field).",
+        "summary": "`GET /v1/contract-modules` - contract module catalog (Func modules\nregistered per product; sourced from `product_versions_ext.contract_modules`\non each product's CURRENT version).",
+        "description": "The column is NOT on `ledger.products` - that table carries `modules` (the\nproduct-behaviour module list). Contract modules are per-VERSION, which is\nwhat makes them pinnable, so the catalog joins through `products.version`\nto the version row that is actually live.",
         "operationId": "list_contract_modules",
         "responses": {
           "200": {
@@ -3697,6 +3815,165 @@
           }
         },
         "security": []
+      }
+    },
+    "/v1/holds": {
+      "post": {
+        "tags": [
+          "holds"
+        ],
+        "summary": "`POST /v1/holds` - place a hold: reserve balance without moving it.",
+        "description": "Runs the availability check from `src/holds.rs` inside the window of a\nrow lock on the account, so a concurrent placement cannot approve on\nmoney the first one already reserved. Idempotent per\n`(account_id, reason, external_ref)`: a re-sent request returns the\nexisting hold (200) rather than a second reservation.\n\n# Errors\n- `404` when the account does not exist in this env (or is not the\n  holder caller's own account)\n- `422` when the amount is not positive or exceeds the available\n  balance (`balance less active holds`) - the pure-rule reason is\n  surfaced verbatim",
+        "operationId": "place_hold",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlaceHoldRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Hold placed (or returned idempotently)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HoldResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Missing bank8:ledger:holds:write"
+          },
+          "404": {
+            "description": "Account not found in this env"
+          },
+          "422": {
+            "description": "Amount not positive, or exceeds availability"
+          }
+        },
+        "security": [
+          {
+            "bank8:ledger:holds:write": []
+          }
+        ]
+      }
+    },
+    "/v1/holds/{id}": {
+      "get": {
+        "tags": [
+          "holds"
+        ],
+        "summary": "`GET /v1/holds/{id}` - one hold, active or history.",
+        "description": "# Errors\n`404` when the hold does not exist in this env.",
+        "operationId": "get_hold",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Hold id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The hold",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HoldResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Missing bank8:ledger:holds:read"
+          },
+          "404": {
+            "description": "Hold not found"
+          }
+        },
+        "security": [
+          {
+            "bank8:ledger:holds:read": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "holds"
+        ],
+        "summary": "`DELETE /v1/holds/{id}` - release a hold.",
+        "description": "A release records a mandatory reason and is final: a released hold is\nhistory and never re-activates (`src/holds.rs::check_release`). The\nreleased money returns to availability immediately - the active-set\npredicate excludes the row on the next query.\n\n# Errors\n- `404` when the hold does not exist\n- `409` when it is already released\n- `422` when the release reason is missing or blank",
+        "operationId": "release_hold",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Hold id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReleaseHoldRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Hold released",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HoldResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Missing bank8:ledger:holds:write"
+          },
+          "404": {
+            "description": "Hold not found"
+          },
+          "409": {
+            "description": "Hold already released"
+          },
+          "422": {
+            "description": "Release reason missing"
+          }
+        },
+        "security": [
+          {
+            "bank8:ledger:holds:write": []
+          }
+        ]
       }
     },
     "/v1/internal-accounts": {
@@ -6204,6 +6481,38 @@
           }
         }
       },
+      "AvailabilityResponse": {
+        "type": "object",
+        "description": "The availability summary: what the customer can actually spend is the\nbalance less everything held (`src/holds.rs::available`).",
+        "required": [
+          "account_id",
+          "denomination",
+          "balance",
+          "held",
+          "available"
+        ],
+        "properties": {
+          "account_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "available": {
+            "type": "string",
+            "description": "`balance - held`, floored at zero - never negative."
+          },
+          "balance": {
+            "type": "string",
+            "description": "The committed balance at `address = 'DEFAULT'`, `phase = 'COMMITTED'`."
+          },
+          "denomination": {
+            "type": "string"
+          },
+          "held": {
+            "type": "string",
+            "description": "The sum of the active (not released, not expired) holds."
+          }
+        }
+      },
       "BalanceEntry": {
         "type": "object",
         "required": [
@@ -6851,6 +7160,13 @@
               "string",
               "null"
             ]
+          },
+          "env_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Target env_id, honoured for STAFF tokens (org-validated) exactly like\n`GET /v1/customers?env_id=`. Omitted -> the env this REQUEST is for\n(the TLS `x-sentin8-env-id` header), so create and list agree."
           },
           "phone": {
             "type": [
@@ -7536,6 +7852,69 @@
           }
         }
       },
+      "HoldResponse": {
+        "type": "object",
+        "description": "A hold row as the API returns it: the reservation, its reason, the\ncaller's external reference, and its lifecycle stamps.",
+        "required": [
+          "id",
+          "account_id",
+          "denomination",
+          "amount",
+          "reason",
+          "created_at"
+        ],
+        "properties": {
+          "account_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "amount": {
+            "type": "string",
+            "description": "Money is a decimal string on the wire (BUSINESS.md rule 10)."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "denomination": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "external_ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The caller's id for this hold (a network authorisation reference).\nThe pair `(account_id, reason, external_ref)` is unique, so a\nretried authorisation updates rather than stacks."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "release_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "released_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
       "InternalAccountResponse": {
         "type": "object",
         "required": [
@@ -8041,6 +8420,46 @@
           },
           "status": {
             "type": "string"
+          }
+        }
+      },
+      "PlaceHoldRequest": {
+        "type": "object",
+        "description": "A placement request. `external_ref` makes the hold idempotent per\n`(account_id, reason, external_ref)` - a re-sent authorisation for the\nsame reservation returns the existing row instead of stacking a\nsecond one.",
+        "required": [
+          "account_id",
+          "denomination",
+          "amount",
+          "reason"
+        ],
+        "properties": {
+          "account_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "amount": {
+            "type": "string"
+          },
+          "denomination": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "An authorisation that is never captured expires. `None` means\n\"no expiry\"."
+          },
+          "external_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "description": "What the hold is for; also part of the idempotency key."
           }
         }
       },
@@ -8759,6 +9178,201 @@
           }
         }
       },
+      "ReleaseHoldRequest": {
+        "type": "object",
+        "description": "A release request. The reason is mandatory: history without a reason\nis not auditable (`src/holds.rs` enforces the same rule).",
+        "required": [
+          "release_reason"
+        ],
+        "properties": {
+          "release_reason": {
+            "type": "string"
+          }
+        }
+      },
+      "RestrictionDefinitionResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "action",
+          "is_active",
+          "created_at"
+        ],
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_active": {
+            "type": "boolean"
+          }
+        }
+      },
+      "RestrictionSetResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "restriction_definition_id",
+          "status",
+          "effective_timestamp",
+          "created_at"
+        ],
+        "properties": {
+          "account_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "customer_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "effective_timestamp": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expiry_timestamp": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "restriction_definition_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "ScheduleResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "schedule_type",
+          "cron_expression",
+          "status",
+          "created_at"
+        ],
+        "properties": {
+          "account_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "cron_expression": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "last_run_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "next_run_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "schedule_type": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "ScheduleRunResponse": {
+        "type": "object",
+        "description": "`POST /v1/internal/schedules/run` - Cron proxy-back endpoint.\nCron calls this when a Ledger schedule fires. Ledger executes the scheduled\nwork (§4.3): it resolves the schedule's `schedule_type`, loads the affected\naccount(s) with their product modules + parameters, runs the on-schedule\nmodule functions to generate posting instructions, and submits them as one\natomic posting batch. A `bank8_ledger_jobs` row records the outcome\n`failed` + `error_message` when any step fails (never unconditionally\ncompleted); `last_run_at` is updated only via propagated, awaited writes.\nThe `POST /v1/internal/schedules/run` reply.",
+        "required": [
+          "job_id",
+          "schedule_type",
+          "results"
+        ],
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The recorded job row id."
+          },
+          "results": {
+            "type": "array",
+            "items": {},
+            "description": "Per-step result documents."
+          },
+          "schedule_type": {
+            "type": "string",
+            "description": "The resolved schedule type."
+          }
+        }
+      },
+      "ScheduleTagResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "status",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
       "SduiWidget": {
         "oneOf": [
           {
@@ -9162,189 +9776,6 @@
             }
           }
         ]
-      },
-      "RestrictionDefinitionResponse": {
-        "type": "object",
-        "required": [
-          "id",
-          "action",
-          "is_active",
-          "created_at"
-        ],
-        "properties": {
-          "action": {
-            "type": "string"
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "description": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "is_active": {
-            "type": "boolean"
-          }
-        }
-      },
-      "RestrictionSetResponse": {
-        "type": "object",
-        "required": [
-          "id",
-          "restriction_definition_id",
-          "status",
-          "effective_timestamp",
-          "created_at"
-        ],
-        "properties": {
-          "account_id": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "uuid"
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "customer_id": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "uuid"
-          },
-          "effective_timestamp": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "expiry_timestamp": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time"
-          },
-          "id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "restriction_definition_id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "status": {
-            "type": "string"
-          }
-        }
-      },
-      "ScheduleResponse": {
-        "type": "object",
-        "required": [
-          "id",
-          "schedule_type",
-          "cron_expression",
-          "status",
-          "created_at"
-        ],
-        "properties": {
-          "account_id": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "uuid"
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "cron_expression": {
-            "type": "string"
-          },
-          "id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "last_run_at": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time"
-          },
-          "next_run_at": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time"
-          },
-          "schedule_type": {
-            "type": "string"
-          },
-          "status": {
-            "type": "string"
-          }
-        }
-      },
-      "ScheduleRunResponse": {
-        "type": "object",
-        "description": "`POST /v1/internal/schedules/run` - Cron proxy-back endpoint.\nCron calls this when a Ledger schedule fires. Ledger executes the scheduled\nwork (§4.3): it resolves the schedule's `schedule_type`, loads the affected\naccount(s) with their product modules + parameters, runs the on-schedule\nmodule functions to generate posting instructions, and submits them as one\natomic posting batch. A `bank8_ledger_jobs` row records the outcome\n`failed` + `error_message` when any step fails (never unconditionally\ncompleted); `last_run_at` is updated only via propagated, awaited writes.\nThe `POST /v1/internal/schedules/run` reply.",
-        "required": [
-          "job_id",
-          "schedule_type",
-          "results"
-        ],
-        "properties": {
-          "job_id": {
-            "type": "string",
-            "format": "uuid",
-            "description": "The recorded job row id."
-          },
-          "results": {
-            "type": "array",
-            "items": {},
-            "description": "Per-step result documents."
-          },
-          "schedule_type": {
-            "type": "string",
-            "description": "The resolved schedule type."
-          }
-        }
-      },
-      "ScheduleTagResponse": {
-        "type": "object",
-        "required": [
-          "id",
-          "name",
-          "status",
-          "created_at"
-        ],
-        "properties": {
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "name": {
-            "type": "string"
-          },
-          "status": {
-            "type": "string"
-          }
-        }
       },
       "SimulateContractRequest": {
         "type": "object",

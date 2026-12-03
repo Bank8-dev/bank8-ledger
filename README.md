@@ -6,8 +6,9 @@
 [![Website](https://img.shields.io/badge/website-bank8.dev-1a73e8.svg)](https://bank8.dev)
 
 The core-ledger service: accounts, products, postings, balances,
-schedules, and the full configuration library (parameters, flags,
-restrictions, calendars, plans, contracts) that drive them - the
+schedules, holds (balance reservation without movement), and the full
+configuration library (parameters, flags, restrictions, calendars,
+plans, contracts) that drive them - the
 system of record for money positions inside the bank8 vertical.
 
 ## Summary

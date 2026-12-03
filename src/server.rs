@@ -242,6 +242,19 @@ pub fn routes(
             get(handlers::accounts::get_account_transactions),
         )
         .route(
+            "/v1/accounts/{id}/holds",
+            get(handlers::holds::list_account_holds),
+        )
+        .route(
+            "/v1/accounts/{id}/availability",
+            get(handlers::holds::get_account_availability),
+        )
+        .route("/v1/holds", post(handlers::holds::place_hold))
+        .route(
+            "/v1/holds/{id}",
+            get(handlers::holds::get_hold).delete(handlers::holds::release_hold),
+        )
+        .route(
             "/v1/accounts/{id}/statements",
             get(handlers::accounts::get_account_statements),
         )

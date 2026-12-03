@@ -5,7 +5,7 @@
 Bank8:Ledger owns: the ledger domain schema in the bank8 vertical
 database (44 domain tables in the `bank8` schema + the service leaf
 schema `ledger` for the outbox and audit journal), the account /
-product / posting / balance / schedule REST API (91 endpoints), the
+product / posting / balance / schedule / hold REST API (96 endpoints), the
 product module validation library, the scheduled-posting engine, the
 internal proxy-back handlers for Cron and Func, and the
 `bank8:ledger:*` event family (30 event types).
@@ -163,6 +163,7 @@ Complete table inventory with purpose and visibility:
 | `statements` | Generated statement metadata (payload in Storage) | env |
 | `schedules` / `jobs` / `dlq` | Scheduled-posting engine + job log + local dead-letter | env |
 | `customers` | Banking customer records (`sentin8_auth_user_id` nullable) | env |
+| `holds` | Reserving balance without moving it - a card authorisation, a pending cheque, a dispute. `available = balance - SUM(active holds)` with the active set enforced by a partial index; a release is final history with a mandatory reason; `(account_id, reason, external_ref)` idempotency makes a retried authorisation update rather than stack. Holder-scoped: a customer sees only their own accounts' holds | FORCE |
 | `flag_definitions` / `flags` / `account_flags` | Flag library + instances + account bindings | holder (flags) |
 | `restriction_definitions` / `restriction_sets` | Restriction library + instances | holder (sets) |
 | `parameters` / `parameter_values` / `parameter_value_hierarchy_nodes` / `global_parameters` | Parameter library + resolution hierarchy (global → product → account) | env |
@@ -322,13 +323,14 @@ create them.
 
 ## 4. API Surface
 
-All 91 utoipa-declared endpoints, grouped by family with their
+All 96 utoipa-declared endpoints, grouped by family with their
 authorization gates (Shield step-5 targets; every handler also
 `WHERE env_id` + RLS):
 
 | Family | Endpoints | Gate |
 |---|---|---|
 | Accounts | `GET/POST /v1/accounts`, `GET /v1/accounts/{id}`, `…/balances`, `…/transactions`, `…/statements`, `…/schedules`, `…/attributes`, `…/devices`, `…/schedule-tags` | `bank8:ledger:accounts:read` / `:write` |
+| Holds | `POST /v1/holds`, `GET /v1/holds/{id}`, `DELETE /v1/holds/{id}` (release), `GET /v1/accounts/{id}/holds`, `GET /v1/accounts/{id}/availability` | `bank8:ledger:holds:read` / `:write` |
 | Products | `GET/POST /v1/products`, `GET /v1/products/{id}`, `POST …/{id}/activate`, `…/{id}/versions` | `bank8:ledger:products:read` / `:write` / `:publish` |
 | Postings | `POST /v1/postings`, `POST /v1/postings/async`, `GET /v1/postings/{id}`, `GET …/instructions`, `GET /v1/post-posting-failures`, `POST …/{id}/republish` | `bank8:ledger:postings:read` / `:write` / `:dry_run` |
 | Balances v2 | `GET /v2/balances/live`, `/v2/balances/end`, `/v2/balances/series` | `bank8:ledger:balances:read` |
@@ -384,6 +386,7 @@ attributes) - `bank8:ledger:admin` scoped.
 | `bank8:ledger:processinggroup:updated` | group pause/resume | `{group_id, fields_changed[]}` |
 | `bank8:ledger:internalaccount:created` / `paymentdevice:created` / `supervisorcontract:created` | internal/extras/contracts | `{account_id}` / `{device_id}` / `{contract_id}` |
 | `bank8:ledger:scheduletag:created` | tag create | `{tag_id}` |
+| `bank8:ledger:hold:placed` / `:released` | hold placement / release | `{hold_id, account_id, denomination, amount, reason}` / `{hold_id, account_id, amount, release_reason}` |
 
 ```mermaid
 sequenceDiagram

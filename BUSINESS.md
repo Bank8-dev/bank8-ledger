@@ -88,6 +88,7 @@ vertical. It delivers:
 | Tenant hook binding | An account can bind a Sentin8:Func version (`sentin8_func_version_id`) for tenant-authored posting-time logic, with a pending slot for zero-downtime upgrades |
 | Account numbering | Account numbers are generated per product; unique within the environment |
 | Balances & transactions | Every account exposes its current balances (by denomination/address/phase), its full transaction history, and paged statements |
+| Holds | An account's spendable money is its balance less its active holds. A hold reserves without moving (a card authorisation, a pending cheque, a dispute): placement checks availability inside the account's lock window so the same money cannot be reserved twice; a release is final and records why; a retried authorisation returns the existing hold instead of stacking. Customers see holds on their own accounts only |
 | Payment devices | Each account can carry registered payment devices (e.g. cards) for payment routing |
 | Attributes | Key-value account attributes extend account data without schema changes |
 | Schedule tags | Accounts can be tagged for schedule routing/selection so schedules target groups, not one-by-one lists |

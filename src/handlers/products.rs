@@ -91,14 +91,13 @@ pub async fn create_product(
     // had no way to tell which one an account referenced. Two products with
     // the same name are indistinguishable on every screen that lists them, so
     // refusing the second is the honest answer.
-    let existing: Option<uuid::Uuid> = sqlx::query_scalar(
-        "SELECT id FROM products WHERE env_id = $1 AND name = $2 LIMIT 1",
-    )
-    .bind(env_id)
-    .bind(&req.name)
-    .fetch_optional(&mut *conn)
-    .await
-    .map_err(err_db)?;
+    let existing: Option<uuid::Uuid> =
+        sqlx::query_scalar("SELECT id FROM products WHERE env_id = $1 AND name = $2 LIMIT 1")
+            .bind(env_id)
+            .bind(&req.name)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(err_db)?;
     if let Some(id) = existing {
         return Err((
             StatusCode::CONFLICT,
