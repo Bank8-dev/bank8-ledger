@@ -205,7 +205,7 @@ read time - they can never go stale:
 
 | Derived value | Applies to | Computed from |
 |---|---|---|
-| `available_credit` | Credit cards | credit limit − current balance (floored at 0) |
+| `available_credit` | Credit cards and lines of credit | credit limit − current balance (floored at 0); absent when no limit is declared - the substrate-level availability a collateral-backed line layers its daily borrowing-base limit on top of |
 | `remaining_term` | Loans, mortgages, LoC, BNPL, home-loan redraw | loan term − months since opening |
 | `total_outstanding_debt` | Loan family | current balance |
 | `next_repayment_date` | Loan family | `repayment_day` (1-28) → next occurrence |

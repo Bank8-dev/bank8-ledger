@@ -571,8 +571,23 @@ pub fn compute_derived_parameters(
         }
     }
 
-    // Credit Card: available credit
-    if account.product_type.as_deref() == Some("credit_card") {
+    // Credit Card / Line of Credit: available credit.
+    //
+    // Both are limit-bearing products: `credit_limit` is the product's
+    // declared maximum and the balance is the drawn debt, so availability
+    // is the limit less the balance, clamped at zero (an over-limit
+    // account reports nothing spendable, never a negative).
+    //
+    // This is the SUBSTRATE-level availability: the product's own
+    // declared limit. A collateral-backed line (the asset-backed card
+    // family) layers a borrowing-base limit on top - the daily
+    // recomputed, collateral-driven figure - which is always the
+    // tighter of the two and is decided outside the ledger; lending
+    // owns the contract-side draw. One answer per layer.
+    if matches!(
+        account.product_type.as_deref(),
+        Some("credit_card") | Some("line_of_credit")
+    ) {
         if let Some(credit_limit) = ctx.param_dec("credit_limit") {
             let available = (credit_limit - current_balance).max(Decimal::ZERO);
             derived.insert(
@@ -673,8 +688,10 @@ pub fn validate_product_type_parameters(
                 }
             }
         }
-        "credit_card" => {
-            // credit_limit must be > 0
+        "credit_card" | "line_of_credit" => {
+            // credit_limit must be > 0 - a limit-bearing product cannot
+            // declare a zero or negative maximum (the line would be
+            // either closed or inverted on creation).
             if let Some(limit) = parameters
                 .get("credit_limit")
                 .and_then(|v| v.as_str())
@@ -1629,6 +1646,37 @@ mod tests {
         assert_eq!(d["available_credit"], serde_json::json!("3765.50"));
     }
 
+    // ── 15a. Line of Credit availability (ABC-8) ────────────────────────
+
+    #[test]
+    fn derived_line_of_credit_available_credit_positive() {
+        let o = OwnedCtx::new(&[""], serde_json::json!({"credit_limit": "5000"}));
+        let c = o.ctx();
+        let d =
+            compute_derived_parameters(&c, &account(Some("line_of_credit"), "CAD"), dec("1234.50"));
+        assert_eq!(d["available_credit"], serde_json::json!("3765.50"));
+    }
+
+    #[test]
+    fn derived_line_of_credit_available_credit_clamped_at_zero() {
+        let o = OwnedCtx::new(&[""], serde_json::json!({"credit_limit": "5000"}));
+        let c = o.ctx();
+        // Drawn over the declared limit: nothing spendable, never negative.
+        let d =
+            compute_derived_parameters(&c, &account(Some("line_of_credit"), "CAD"), dec("7000"));
+        assert_eq!(d["available_credit"], serde_json::json!("0"));
+    }
+
+    #[test]
+    fn derived_line_of_credit_without_limit_has_no_available_credit() {
+        // No declared `credit_limit`: the field is absent, not zero - an
+        // unlimited product must not read as a closed line.
+        let o = OwnedCtx::new(&[""], serde_json::json!({}));
+        let c = o.ctx();
+        let d = compute_derived_parameters(&c, &account(Some("line_of_credit"), "CAD"), dec("100"));
+        assert!(d.get("available_credit").is_none());
+    }
+
     #[test]
     fn derived_loan_outstanding_debt_and_remaining_term() {
         let o = OwnedCtx::new(&[""], serde_json::json!({"loan_term_months": "60"}));
@@ -1666,6 +1714,28 @@ mod tests {
             compute_derived_parameters(&c, &account(Some("current_account"), "CAD"), dec("100"));
         assert!(d.get("available_credit").is_none());
         assert!(d.get("remaining_term").is_none());
+    }
+
+    #[test]
+    fn derived_loc_still_derives_loan_fields_alongside_availability() {
+        // An LOC is ALSO term-bearing (it sits in the loan arm for
+        // remaining_term/outstanding debt): availability and the loan
+        // fields coexist - a line is drawn, accrued and repaid like a
+        // loan while being capped like a card.
+        let o = OwnedCtx::new(
+            &[""],
+            serde_json::json!({
+                "credit_limit": "5000", "loan_term_months": "60"
+            }),
+        );
+        let c = o.ctx();
+        let mut acc = account(Some("line_of_credit"), "CAD");
+        acc.opened_at = Some(chrono::Utc::now() - chrono::Duration::days(75));
+        let d = compute_derived_parameters(&c, &acc, dec("12000"));
+        assert_eq!(d["total_outstanding_debt"], serde_json::json!("12000"));
+        // Drawn 12000 over the 5000 limit: clamped, not negative.
+        assert_eq!(d["available_credit"], serde_json::json!("0"));
+        assert!(d.get("remaining_term").is_some());
     }
 
     // ── 16. validate_product_type_parameters ─────────────────────────────
@@ -1722,6 +1792,25 @@ mod tests {
         ));
         validate_product_type_parameters(
             "credit_card",
+            &serde_json::json!({"credit_limit": "500"}),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn product_params_line_of_credit_limit_must_be_positive() {
+        // A line of credit declares the same limit-bearing parameter
+        // shape as a credit card: positive or absent.
+        err_of(validate_product_type_parameters(
+            "line_of_credit",
+            &serde_json::json!({"credit_limit": "0"}),
+        ));
+        err_of(validate_product_type_parameters(
+            "line_of_credit",
+            &serde_json::json!({"credit_limit": "-500"}),
+        ));
+        validate_product_type_parameters(
+            "line_of_credit",
             &serde_json::json!({"credit_limit": "500"}),
         )
         .unwrap();
