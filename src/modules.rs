@@ -1646,7 +1646,7 @@ mod tests {
         assert_eq!(d["available_credit"], serde_json::json!("3765.50"));
     }
 
-    // ── 15a. Line of Credit availability (ABC-8) ────────────────────────
+    // ── 15a. Line of Credit availability ───────────────────────────────
 
     #[test]
     fn derived_line_of_credit_available_credit_positive() {
