@@ -1689,6 +1689,11 @@ ALTER TABLE ledger.equity_distribution_lines
     DROP CONSTRAINT IF EXISTS equity_distribution_lines_units_check;
 ALTER TABLE ledger.equity_distribution_lines
     ADD CONSTRAINT equity_distribution_lines_units_check CHECK (units >= 0);
+-- Drop first, like the constraint above: this file is re-applied on every
+-- enrolment, and a plain ADD fails on the second run because the constraint
+-- from the first run is still there.
+ALTER TABLE ledger.equity_distribution_lines
+    DROP CONSTRAINT IF EXISTS equity_distribution_lines_share_days_check;
 ALTER TABLE ledger.equity_distribution_lines
     ADD CONSTRAINT equity_distribution_lines_share_days_check CHECK (share_days >= 0);
 
