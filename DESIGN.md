@@ -471,6 +471,17 @@ flowchart TD
 - Rejected defaults: silent `let _ =` on in-transaction writes
   (mandatory `?` propagation); header-based tenant override without
   token binding.
+- **The customer holder link names the CUSTOMER, never the caller.**
+  `sentin8_auth_user_id` is stamped only when the caller is recording
+  themselves (the request email equals the token email,
+  case-insensitively); a staff-created record keeps it NULL. Stamping it
+  from any user token bound a walk-in customer to the operator who
+  entered them: the customer was invisible to their own sign-in, the
+  operator became the holder of a stranger's account, and - because the
+  partial unique index admits one row per auth user per environment -
+  every customer after the first was refused with a bare "customer
+  already exists". A holder link that can be wrong is worse than absent:
+  absent is visible, wrong is not.
 
 ## 9. Testing Strategy
 
