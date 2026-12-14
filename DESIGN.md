@@ -482,6 +482,14 @@ flowchart TD
   every customer after the first was refused with a bare "customer
   already exists". A holder link that can be wrong is worse than absent:
   absent is visible, wrong is not.
+- **Every stored record has a read-only operator inspection.** A table
+  the service writes but never reads back cannot be investigated through
+  the service, and a question about its rows can then be answered only
+  by going around the service. Declared equity distributions and their
+  lines are readable at `GET /v1/admin/equity-distributions`: the
+  distributions with their lines, the total number of lines, and any
+  line whose distribution no longer exists. The route changes nothing and
+  reads the environment the request names.
 
 ## 9. Testing Strategy
 
