@@ -115,7 +115,47 @@ pub async fn create_customer(
     // the column stayed NULL and holder-scoped RLS had nothing to match.
     // M2M tokens (staff tooling / service provisioning) have no user id →
     // NULL, which is correct for staff-created customer records.
-    let sentin8_auth_user_id = a.claims.sentin8_auth_user_uuid();
+    // Stamp the AUTH USER only when the caller may be the customer.
+    //
+    // The column is the holder link: holder-scoped RLS and
+    // `resolve_caller_customer_id` match it, so it must be the CUSTOMER's
+    // auth user, never whoever happened to make the call. Stamping it from
+    // any user token meant an operator recording a walk-in customer linked
+    // that customer to the OPERATOR: the customer was then invisible to
+    // their own sign-in, every new record collided with the operator's own
+    // (the partial unique index admits one row per auth user per env, so a
+    // second customer failed with a bare "customer already exists"), and
+    // the operator became the holder of a stranger's account.
+    //
+    // The discriminator is whether the caller is recording THEMSELVES.
+    //
+    // The environment cannot tell them apart: an operator acting on a
+    // customer book can hold a token issued in that same environment (the
+    // demo/staff split is not reliable), so "same env" would still stamp
+    // the operator onto a walk-in customer. The one signal that is
+    // unambiguous is the address: a self-registration names the caller's
+    // OWN email, while a staff-created record names somebody else's (or
+    // nobody's). Stamp only on that match, case-insensitively.
+    let caller_email = a
+        .claims
+        .email
+        .as_deref()
+        .map(|e| e.trim().to_lowercase())
+        .filter(|e| !e.is_empty());
+    let req_email = req
+        .email
+        .as_deref()
+        .map(|e| e.trim().to_lowercase())
+        .filter(|e| !e.is_empty());
+    let caller_is_the_customer = matches!(
+        (caller_email.as_deref(), req_email.as_deref()),
+        (Some(c), Some(r)) if c == r
+    );
+    let sentin8_auth_user_id = if caller_is_the_customer {
+        a.claims.sentin8_auth_user_uuid()
+    } else {
+        None
+    };
 
     // One customer per email, per environment.
     //
