@@ -441,6 +441,12 @@ pub fn routes(
             get(crate::ledger_aliases::admin_customers),
         )
         .route("/v1/admin/audit", get(handlers::audit::list_audit_events))
+        // Read-only inspection of declared equity distributions and their
+        // lines. These tables have no other read route.
+        .route(
+            "/v1/admin/equity-distributions",
+            get(handlers::audit::list_equity_distributions),
+        )
         .route(
             "/v1/admin/parameters",
             get(crate::ledger_aliases::admin_parameters)
