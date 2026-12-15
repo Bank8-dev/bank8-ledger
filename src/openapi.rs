@@ -36,6 +36,7 @@ use crate::handlers;
         handlers::accounts::get_account,
         handlers::accounts::update_account,
         handlers::accounts::get_account_balances,
+        handlers::accounts::get_account_effective_rate,
         handlers::accounts::get_account_transactions,
         handlers::accounts::get_account_statements,        // ── Holds ─────────────────────────────────────────────────────
         handlers::holds::place_hold,
@@ -135,6 +136,7 @@ use crate::handlers;
         handlers::bulk_batches::bulk_retry_batch,
         handlers::streams::list_streams,
         handlers::audit::list_action_logs,
+        handlers::audit::list_equity_distributions,
         // ── OAPEC: duplicate-mount aliases (annotated wrappers) ────────
         crate::ledger_aliases::admin_accounts,
         crate::ledger_aliases::admin_overview,

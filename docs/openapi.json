@@ -758,6 +758,48 @@
         ]
       }
     },
+    "/v1/accounts/{id}/effective-rate": {
+      "get": {
+        "tags": [
+          "ledger"
+        ],
+        "summary": "`GET /v1/accounts/{id}/effective-rate` - the account's effective deposit rate.",
+        "description": "Guarded by the scope that already reads an account's figures: a rate is an\naccount's figure like its balance, and needs no scope of its own. The\ntiering is resolved here and nowhere else, so the rate a customer is paid\nand the rate another service chooses by are one number.",
+        "operationId": "get_account_effective_rate",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Account ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The effective rate reading",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EffectiveRateResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing bank8:ledger:balances:read scope"
+          }
+        },
+        "security": [
+          {
+            "bank8:ledger:balances:read": []
+          }
+        ]
+      }
+    },
     "/v1/accounts/{id}/holds": {
       "get": {
         "tags": [
@@ -1534,6 +1576,38 @@
           }
         },
         "security": []
+      }
+    },
+    "/v1/admin/equity-distributions": {
+      "get": {
+        "tags": [
+          "ledger"
+        ],
+        "summary": "`GET /v1/admin/equity-distributions` - list declared equity\ndistributions and their lines, for inspection. Read-only.",
+        "operationId": "list_equity_distributions",
+        "responses": {
+          "200": {
+            "description": "Distributions with their lines",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/EquityDistributionResponse"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing bank8:ledger:audit:read scope"
+          }
+        },
+        "security": [
+          {
+            "bank8:ledger:audit:read": []
+          }
+        ]
       }
     },
     "/v1/admin/flag-definitions": {
@@ -7511,6 +7585,38 @@
           }
         }
       },
+      "EffectiveRateResponse": {
+        "type": "object",
+        "description": "An account's effective annual deposit rate, as a READING: the rate the\nledger's own accrual would apply to the balance right now, and when that\nrate was last confirmed.\n\n`rate` is absent when the account's product carries no rate at all - no\naccrual module, or the module without a rate parameter. That is not a\nrate of zero: nothing was ever confirmed. `rate_confirmed_at` is absent\nwhen the product has never carried a rate, and a consumer treats an absent\ntime as never confirmed, for any staleness window. Whether a confirmed rate\nis still trustworthy is the consumer's decision; the ledger reports the\ntime and does not decide for it (DESIGN.md \"A deposit's rate is the ledger's\nto answer for\").",
+        "required": [
+          "account_id",
+          "denomination"
+        ],
+        "properties": {
+          "account_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "denomination": {
+            "type": "string"
+          },
+          "rate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The annual rate as a decimal fraction (`0.0365` is 3.65 percent)."
+          },
+          "rate_confirmed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the product's rate was last set to a different value."
+          }
+        }
+      },
       "EodCloseResponse": {
         "type": "object",
         "description": "The result of an end-of-day close.",
@@ -7547,6 +7653,121 @@
             "format": "int64",
             "description": "How many position rows were snapshotted.",
             "minimum": 0
+          }
+        }
+      },
+      "EquityDistributionLineResponse": {
+        "type": "object",
+        "description": "One line of a distribution, as it was recorded when the distribution\nwas computed.",
+        "required": [
+          "id",
+          "distribution_id",
+          "holder_account_id",
+          "units",
+          "share_days",
+          "gross",
+          "tax_withheld",
+          "net",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "distribution_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "gross": {
+            "type": "string"
+          },
+          "holder_account_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "net": {
+            "type": "string"
+          },
+          "share_days": {
+            "type": "string",
+            "description": "Units multiplied by the days held inside the period. The justification\nfor the amount, recorded at the time."
+          },
+          "tax_withheld": {
+            "type": "string"
+          },
+          "units": {
+            "type": "string"
+          }
+        }
+      },
+      "EquityDistributionResponse": {
+        "type": "object",
+        "description": "A declared distribution with the lines it was split into.",
+        "required": [
+          "id",
+          "denomination",
+          "class",
+          "period",
+          "rate_per_unit",
+          "gross_amount",
+          "tax_withheld",
+          "net_paid",
+          "status",
+          "declared_on",
+          "total_share_days",
+          "created_at",
+          "lines"
+        ],
+        "properties": {
+          "class": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "declared_on": {
+            "type": "string",
+            "format": "date"
+          },
+          "denomination": {
+            "type": "string"
+          },
+          "gross_amount": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EquityDistributionLineResponse"
+            }
+          },
+          "net_paid": {
+            "type": "string"
+          },
+          "period": {
+            "type": "string"
+          },
+          "rate_per_unit": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "tax_withheld": {
+            "type": "string"
+          },
+          "total_share_days": {
+            "type": "string"
           }
         }
       },

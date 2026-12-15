@@ -238,6 +238,10 @@ pub fn routes(
             get(handlers::accounts::get_account_balances),
         )
         .route(
+            "/v1/accounts/{id}/effective-rate",
+            get(handlers::accounts::get_account_effective_rate),
+        )
+        .route(
             "/v1/accounts/{id}/transactions",
             get(handlers::accounts::get_account_transactions),
         )

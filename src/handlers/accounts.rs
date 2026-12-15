@@ -885,6 +885,154 @@ pub async fn get_account_balances(
     Ok(Json(balances))
 }
 
+// ── The effective deposit rate ────────────────────────────────────────────
+
+/// An account's effective annual deposit rate, as a READING: the rate the
+/// ledger's own accrual would apply to the balance right now, and when that
+/// rate was last confirmed.
+///
+/// `rate` is absent when the account's product carries no rate at all - no
+/// accrual module, or the module without a rate parameter. That is not a
+/// rate of zero: nothing was ever confirmed. `rate_confirmed_at` is absent
+/// when the product has never carried a rate, and a consumer treats an absent
+/// time as never confirmed, for any staleness window. Whether a confirmed rate
+/// is still trustworthy is the consumer's decision; the ledger reports the
+/// time and does not decide for it (DESIGN.md "A deposit's rate is the ledger's
+/// to answer for").
+#[derive(Debug, serde::Serialize, ToSchema)]
+pub struct EffectiveRateResponse {
+    pub account_id: Uuid,
+    pub denomination: String,
+    /// The annual rate as a decimal fraction (`0.0365` is 3.65 percent).
+    pub rate: Option<Decimal>,
+    /// When the product's rate was last set to a different value.
+    pub rate_confirmed_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// `GET /v1/accounts/{id}/effective-rate` - the account's effective deposit rate.
+///
+/// Guarded by the scope that already reads an account's figures: a rate is an
+/// account's figure like its balance, and needs no scope of its own. The
+/// tiering is resolved here and nowhere else, so the rate a customer is paid
+/// and the rate another service chooses by are one number.
+#[utoipa::path(
+    get,
+    path = "/v1/accounts/{id}/effective-rate",
+    params(("id" = Uuid, Path, description = "Account ID")),
+    responses(
+        (status = 200, description = "The effective rate reading", body = EffectiveRateResponse),
+        (status = 403, description = "Missing bank8:ledger:balances:read scope"),
+    ),
+    security(("bank8:ledger:balances:read" = [])),
+    tag = "ledger",
+)]
+pub async fn get_account_effective_rate(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<EffectiveRateResponse>, (StatusCode, String)> {
+    let a = auth::verify_token(&state.config, &headers).await?;
+    crate::policy::require(
+        &state.policy,
+        &a,
+        &headers,
+        sentin8::shield::EvalTarget::new("bank8:ledger:balances:read"),
+    )
+    .await?;
+    let mut conn = state.pool.begin().await.map_err(err_db)?;
+    set_tenant_context_ext(&mut conn, a.env_id(), &a)
+        .await
+        .map_err(err_db)?;
+    // Defence-in-depth (§4.3c), the same rule the balances read applies: a
+    // holder may read the rate of their OWN account and of no other. The
+    // ownership check runs before any product or rate is read, so a caller
+    // cannot learn another customer's rate by naming their account.
+    if is_customer_holder(&a) {
+        let caller_customer_id = resolve_caller_customer_id(&mut conn, &a).await;
+        let account_customer: Option<Uuid> = sqlx::query_scalar(
+            "SELECT customer_id FROM accounts WHERE id = $1 AND env_id = $2 AND account_type = 'customer' AND deleted_at IS NULL",
+        )
+        .bind(id).bind(a.env_id())
+        .fetch_optional(&mut *conn).await.map_err(err_db)?;
+        if account_customer.is_none() || account_customer != caller_customer_id {
+            // Not this caller's account: the same answer an unknown account
+            // gets, so the route does not confirm that the account exists.
+            return Err((StatusCode::NOT_FOUND, "account not found".into()));
+        }
+    }
+    // The account names its product and denomination; the product carries the
+    // rate and when it was confirmed. No product (an account without one)
+    // has no rate to read, which is an absent rate and not a failure.
+    let account: Option<(Option<Uuid>, String)> = sqlx::query_as(
+        "SELECT product_id, denomination FROM accounts WHERE id = $1 AND env_id = $2 AND deleted_at IS NULL",
+    )
+    .bind(id)
+    .bind(a.env_id())
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(err_db)?;
+    let Some((product_id, denomination)) = account else {
+        return Err((StatusCode::NOT_FOUND, "account not found".into()));
+    };
+    let (rate, rate_confirmed_at): (Option<Decimal>, Option<chrono::DateTime<chrono::Utc>>) =
+        match product_id {
+            None => (None, None),
+            Some(pid) => {
+                let product: Option<(serde_json::Value, serde_json::Value, Option<chrono::DateTime<chrono::Utc>>)> =
+                    sqlx::query_as(
+                        "SELECT parameters, modules, rate_confirmed_at FROM products WHERE id = $1 AND env_id = $2",
+                    )
+                    .bind(pid)
+                    .bind(a.env_id())
+                    .fetch_optional(&mut *conn)
+                    .await
+                    .map_err(err_db)?;
+                match product {
+                    None => (None, None),
+                    Some((params, modules_val, confirmed_at)) => {
+                        let modules: Vec<String> = modules_val
+                            .as_array()
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|v| v.as_str().map(String::from))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let ctx = crate::modules::ModuleContext {
+                            product_parameters: &params,
+                            modules: &modules,
+                            instance_params: &serde_json::Value::Object(serde_json::Map::new()),
+                        };
+                        // The balance the accrual would apply the rate to: the
+                        // committed DEFAULT address, in the account's own
+                        // denomination - the same figure the schedules use.
+                        let balance: Decimal = sqlx::query_scalar(
+                            r#"SELECT COALESCE(amount, 0) FROM balances
+                                WHERE account_id = $1 AND denomination = $2
+                                  AND address = 'DEFAULT' AND phase = 'COMMITTED'"#,
+                        )
+                        .bind(id)
+                        .bind(&denomination)
+                        .fetch_optional(&mut *conn)
+                        .await
+                        .map_err(err_db)?
+                        .unwrap_or(Decimal::ZERO);
+                        (
+                            crate::modules::effective_deposit_rate(&ctx, balance),
+                            confirmed_at,
+                        )
+                    }
+                }
+            }
+        };
+    Ok(Json(EffectiveRateResponse {
+        account_id: id,
+        denomination,
+        rate,
+        rate_confirmed_at,
+    }))
+}
+
 // ── Transactions ─────────────────────────────────────────────────────────
 
 #[derive(Debug, serde::Serialize, ToSchema)]
