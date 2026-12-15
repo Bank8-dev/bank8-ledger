@@ -367,11 +367,18 @@ rule and re-implementing it in a second service is how two services come
 to disagree about what a customer is owed.
 
 The observed time is the freshness contract. A product's rate is
-confirmed when the product is published or re-priced, and a rate that
-has not been confirmed within a consumer's staleness window is the
-consumer's to ignore - the ledger reports the time and never decides
-for it. A product with no rate module answers with no rate, and an
-answer with no rate is not a rate of zero.
+confirmed when the rate itself changes, and only then: the product carries
+a rate-confirmed time that is written when a rate-bearing parameter
+(`interest_rate` or `rate_tiers`) is set to a value different from the one
+it replaces, and by nothing else. Renaming a product, or editing an
+unrelated parameter, does not confirm a rate, so an old rate cannot look
+freshly confirmed because someone corrected a typo. A product that has
+never carried a rate has no confirmed time, and a reading with no
+confirmed time is not fresh for any window. Whether a rate that is
+confirmed and then left alone for a year is still trustworthy is the
+consumer's decision against its own staleness window; the ledger reports
+the time and never decides for it. A product with no rate module answers
+with no rate, and an answer with no rate is not a rate of zero.
 
 Internal (proxy-back, M2M bearer + env cross-check):
 

@@ -119,6 +119,14 @@ CREATE TABLE IF NOT EXISTS ledger.products (
     status          TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('draft', 'active', 'deprecated')),
     parameters      JSONB NOT NULL DEFAULT '{}',
     modules         JSONB NOT NULL DEFAULT '[]',
+    -- WHEN the deposit rate was last confirmed. Written only when a
+    -- rate-bearing parameter (interest_rate or rate_tiers) changes to a
+    -- different value, and by nothing else: a rename or an unrelated edit
+    -- must not make an old rate look freshly confirmed. NULL until the
+    -- product first carries a rate; a consumer treats NULL as never
+    -- confirmed, for any staleness window. A reading is the rate plus this
+    -- time - the two are one answer, never the rate alone.
+    rate_confirmed_at TIMESTAMPTZ,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     resource_version INTEGER NOT NULL DEFAULT 1

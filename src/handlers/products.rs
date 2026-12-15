@@ -111,8 +111,13 @@ pub async fn create_product(
     }
 
     let row = sqlx::query(
-        r#"INSERT INTO products (env_id, product_type, name, parameters, modules)
-           VALUES ($1, $2, $3, $4, $5)
+        r#"INSERT INTO products (env_id, product_type, name, parameters, modules,
+                                 rate_confirmed_at)
+           VALUES ($1, $2, $3, $4, $5,
+                   -- A product born with a rate has that rate confirmed at
+                   -- creation; one born without it has none to confirm.
+                   CASE WHEN $4::jsonb ? 'interest_rate' OR $4::jsonb ? 'rate_tiers'
+                        THEN now() END)
            RETURNING id, product_type, name, version, status, parameters, modules, created_at"#,
     )
     .bind(env_id)
@@ -262,6 +267,22 @@ pub async fn update_product(
               SET name = COALESCE($2, name),
                   parameters = COALESCE($3, parameters),
                   modules = COALESCE($4, modules),
+                  -- The rate is confirmed only when a rate-bearing parameter
+                  -- is set to a different value (DESIGN.md "A deposit's rate is
+                  -- the ledger's to answer for"). The comparison happens in the
+                  -- same statement that writes, so a concurrent update cannot
+                  -- confirm a rate it did not change. Removing a rate, an
+                  -- unchanged rate, or an edit to another parameter confirms
+                  -- nothing, so a rename never makes an old rate look fresh.
+                  rate_confirmed_at = CASE
+                      WHEN $3::jsonb IS NULL THEN rate_confirmed_at
+                      WHEN (parameters->'interest_rate' IS DISTINCT FROM $3->'interest_rate'
+                            AND $3->'interest_rate' IS NOT NULL)
+                        OR (parameters->'rate_tiers' IS DISTINCT FROM $3->'rate_tiers'
+                            AND $3->'rate_tiers' IS NOT NULL)
+                      THEN now()
+                      ELSE rate_confirmed_at
+                  END,
                   updated_at = now()
             WHERE id = $1
             RETURNING id, product_type, name, version, status, parameters, modules, created_at"#,

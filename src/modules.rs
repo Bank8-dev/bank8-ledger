@@ -355,6 +355,48 @@ fn compute_tiered_rate(ctx: &ModuleContext, balance: Decimal) -> Decimal {
     ctx.param_dec("interest_rate").unwrap_or(Decimal::ZERO)
 }
 
+/// The parameters that carry a deposit's rate. A change to any of these,
+/// and only to these, re-confirms the rate.
+pub const RATE_PARAMETERS: [&str; 2] = ["interest_rate", "rate_tiers"];
+
+/// The effective annual rate a deposit earns on a balance, as the ledger's
+/// own accrual would apply it.
+///
+/// `None` when the product carries no rate at all: a product without the
+/// accrual module, or with the module and no rate parameter, earns nothing
+/// and is not "a product earning zero". A consumer must not read the tiers
+/// and re-apply them - this is the one place the rule lives.
+pub fn effective_deposit_rate(ctx: &ModuleContext, balance: Decimal) -> Option<Decimal> {
+    if !ctx.has_module("deposit-interest-accrual") {
+        return None;
+    }
+    let has_rate = RATE_PARAMETERS.iter().any(|k| ctx.param(k).is_some());
+    if !has_rate {
+        return None;
+    }
+    Some(compute_tiered_rate(ctx, balance))
+}
+
+/// Whether a product update re-confirms the rate.
+///
+/// True only when a rate-bearing parameter is present in the new parameters
+/// and differs from the value it replaces. An update that omits the rate, or
+/// sets it to the value it already had, confirms nothing; neither does an
+/// edit to any other parameter. This is what stops a rename from making an
+/// old rate look freshly confirmed.
+pub fn rate_is_reconfirmed(previous: &serde_json::Value, next: &serde_json::Value) -> bool {
+    RATE_PARAMETERS.iter().any(|key| {
+        let before = previous.get(key);
+        let after = next.get(key);
+        match (before, after) {
+            // The rate was removed: not a confirmation of a new rate.
+            (_, None) => false,
+            (None, Some(_)) => true,
+            (Some(b), Some(a)) => b != a,
+        }
+    })
+}
+
 // ── 8. deposit-interest-application (scheduled) ─────────────────────────
 
 pub fn on_schedule_interest_application(
@@ -1278,6 +1320,91 @@ mod tests {
         let c = o.ctx();
         let a = on_schedule_interest_accrual(&c, &account(None, "CAD"), dec("10000")).unwrap();
         assert_eq!(a, Decimal::ZERO);
+    }
+
+    // ── 8b. the effective rate as a reading, and when a rate is re-confirmed ──
+
+    #[test]
+    fn effective_rate_is_none_without_the_accrual_module() {
+        // A product that does not accrue has no rate to read, even if a stale
+        // rate parameter is left in its document.
+        let o = OwnedCtx::new(&[], serde_json::json!({"interest_rate": "0.05"}));
+        assert_eq!(effective_deposit_rate(&o.ctx(), dec("10000")), None);
+    }
+
+    #[test]
+    fn effective_rate_is_none_with_the_module_and_no_rate() {
+        // The module without a rate parameter is not "a product earning zero":
+        // nothing was ever confirmed.
+        let o = OwnedCtx::new(&["deposit-interest-accrual"], serde_json::json!({}));
+        assert_eq!(effective_deposit_rate(&o.ctx(), dec("10000")), None);
+    }
+
+    #[test]
+    fn effective_rate_is_the_flat_rate() {
+        let o = OwnedCtx::new(
+            &["deposit-interest-accrual"],
+            serde_json::json!({"interest_rate": "0.0365"}),
+        );
+        assert_eq!(
+            effective_deposit_rate(&o.ctx(), dec("10000")),
+            Some(dec("0.0365"))
+        );
+    }
+
+    #[test]
+    fn effective_rate_applies_the_tier_the_balance_sits_in() {
+        // The reading is the tiered rate, resolved here and nowhere else: a
+        // consumer must never re-apply the ladder.
+        let o = OwnedCtx::new(
+            &["deposit-interest-accrual"],
+            serde_json::json!({"rate_tiers": [
+                {"min_balance": "0", "rate": "0.01"},
+                {"min_balance": "10000", "rate": "0.02"}
+            ]}),
+        );
+        assert_eq!(
+            effective_deposit_rate(&o.ctx(), dec("5000")),
+            Some(dec("0.01"))
+        );
+        assert_eq!(
+            effective_deposit_rate(&o.ctx(), dec("10000")),
+            Some(dec("0.02"))
+        );
+    }
+
+    #[test]
+    fn a_rate_is_reconfirmed_only_when_it_changes() {
+        let tiers = serde_json::json!([
+            {"min_balance": "0", "rate": "0.01"},
+            {"min_balance": "10000", "rate": "0.02"}
+        ]);
+        let first = serde_json::json!({"interest_rate": "0.01"});
+        // A new tier ladder replaces a flat rate: confirmed.
+        assert!(rate_is_reconfirmed(
+            &first,
+            &serde_json::json!({"interest_rate": "0.01", "rate_tiers": tiers})
+        ));
+        // A flat rate is re-priced: confirmed.
+        assert!(rate_is_reconfirmed(
+            &first,
+            &serde_json::json!({"interest_rate": "0.02"})
+        ));
+        // The same rate sent again, alongside an unrelated edit: NOT confirmed.
+        assert!(!rate_is_reconfirmed(
+            &first,
+            &serde_json::json!({"interest_rate": "0.01", "maintenance_fee": "5"})
+        ));
+        // An unrelated parameter alone: NOT confirmed.
+        let plain = serde_json::json!({"maintenance_fee": "5"});
+        assert!(!rate_is_reconfirmed(
+            &plain,
+            &serde_json::json!({"maintenance_fee": "6"})
+        ));
+        // Removing the rate is not a confirmation of a new one.
+        assert!(!rate_is_reconfirmed(&first, &serde_json::json!({})));
+        // A rate added where there was none: confirmed.
+        assert!(rate_is_reconfirmed(&serde_json::json!({}), &first));
     }
 
     #[test]
