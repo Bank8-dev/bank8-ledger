@@ -351,6 +351,28 @@ authorization gates (Shield step-5 targets; every handler also
 | Ops/audit | `GET /v1/audit`, `/v1/audit/action-logs`, `GET /v1/streams` | `bank8:ledger:audit:read` |
 | Health | `GET /v1/health` | none |
 
+**A deposit's rate is the ledger's to answer for.** A deposit product
+carries its rate as data - a flat `interest_rate`, or a `rate_tiers`
+ladder by balance (`[{min_balance, rate}]`) - and `deposit-interest-accrual`
+applies the tier the balance sits in, daily. That rate is the one number
+every consumer of a rate must see: the rate a customer is paid and the rate
+another service chooses by are the same figure, and neither is a copy.
+
+The ledger serves it as a READING, not as a document for a consumer to
+interpret. An effective-rate answer names the account, the annual rate the
+accrual would apply to its balance right now, and the time that rate was
+last confirmed. A consumer must not read `rate_tiers` out of a product's
+`parameters` and re-implement the tiering: the ladder is the ledger's
+rule and re-implementing it in a second service is how two services come
+to disagree about what a customer is owed.
+
+The observed time is the freshness contract. A product's rate is
+confirmed when the product is published or re-priced, and a rate that
+has not been confirmed within a consumer's staleness window is the
+consumer's to ignore - the ledger reports the time and never decides
+for it. A product with no rate module answers with no rate, and an
+answer with no rate is not a rate of zero.
+
 Internal (proxy-back, M2M bearer + env cross-check):
 
 | Endpoint | Caller | Contract |
