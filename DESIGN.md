@@ -5,7 +5,7 @@
 Bank8:Ledger owns: the ledger domain schema in the bank8 vertical
 database (44 domain tables in the `bank8` schema + the service leaf
 schema `ledger` for the outbox and audit journal), the account /
-product / posting / balance / schedule / hold REST API (96 endpoints), the
+product / posting / balance / schedule / hold REST API, the
 product module validation library, the scheduled-posting engine, the
 internal proxy-back handlers for Cron and Func, and the
 `bank8:ledger:*` event family (30 event types).
@@ -323,13 +323,13 @@ create them.
 
 ## 4. API Surface
 
-All 96 utoipa-declared endpoints, grouped by family with their
+All utoipa-declared endpoints, grouped by family with their
 authorization gates (Shield step-5 targets; every handler also
 `WHERE env_id` + RLS):
 
 | Family | Endpoints | Gate |
 |---|---|---|
-| Accounts | `GET/POST /v1/accounts`, `GET /v1/accounts/{id}`, `…/balances`, `…/transactions`, `…/statements`, `…/schedules`, `…/attributes`, `…/devices`, `…/schedule-tags` | `bank8:ledger:accounts:read` / `:write` |
+| Accounts | `GET/POST /v1/accounts`, `GET /v1/accounts/{id}`, `POST /v1/accounts/{id}/owner-match` (M2M only; returns whether the customer account belongs to the supplied auth user, never the owner's identity), `…/balances`, `…/transactions`, `…/statements`, `…/schedules`, `…/attributes`, `…/devices`, `…/schedule-tags` | `bank8:ledger:accounts:read` / `:write` |
 | Holds | `POST /v1/holds`, `GET /v1/holds/{id}`, `DELETE /v1/holds/{id}` (release), `GET /v1/accounts/{id}/holds`, `GET /v1/accounts/{id}/availability` | `bank8:ledger:holds:read` / `:write` |
 | Products | `GET/POST /v1/products`, `GET /v1/products/{id}`, `POST …/{id}/activate`, `…/{id}/versions` | `bank8:ledger:products:read` / `:write` / `:publish` |
 | Postings | `POST /v1/postings`, `POST /v1/postings/async`, `GET /v1/postings/{id}`, `GET …/instructions`, `GET /v1/post-posting-failures`, `POST …/{id}/republish` | `bank8:ledger:postings:read` / `:write` / `:dry_run` |
@@ -350,6 +350,24 @@ authorization gates (Shield step-5 targets; every handler also
 | Bulk ops | `/v1/account-migrations`, `/v1/account-update-batches`, `POST …/{id}/bulk-retry` | `bank8:ledger:accounts:write` |
 | Ops/audit | `GET /v1/audit`, `/v1/audit/action-logs`, `GET /v1/streams` | `bank8:ledger:audit:read` |
 | Health | `GET /v1/health` | none |
+
+`POST /v1/accounts/{id}/owner-match` is for trusted workloads that
+must verify a customer's account before acting for them. The request
+contains exactly one of `customer_id` (the ledger customer-row id for
+M2M origination) or `auth_user_id` (resolved by the ledger through its
+own customer row for a signed-in user). The ledger compares that identity
+to the account owner inside the ledger schema. It returns the match
+boolean plus account type, product type, status and denomination, never
+the owner's identity. A missing, inactive, or differently owned
+account returns `matches: false`; an internal account is never a
+customer match.
+Customer tokens cannot call this route, because a customer must not ask
+the ledger to test arbitrary identities against accounts. Internal
+settlement accounts are read through `GET /v1/internal-accounts/{id}`.
+The account
+RLS policy also admits an M2M account reader only when its live context
+contains `bank8:ledger:accounts:read`, and always constrains it to the
+resolved environment.
 
 **A deposit's rate is the ledger's to answer for.** A deposit product
 carries its rate as data - a flat `interest_rate`, or a `rate_tiers`

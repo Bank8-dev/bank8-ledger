@@ -3,8 +3,7 @@
 The system of record for money positions: accounts, products,
 double-entry postings, balances, schedules, and the full configuration
 library (parameters, flags, restrictions, calendars, plans,
-contracts) that drive them. 91 endpoints, 44 tables, one schema the
-service owns exclusively.
+contracts) that drive them. The service owns its schema exclusively.
 
 ## Use cases
 
@@ -23,11 +22,11 @@ service owns exclusively.
 - **Config library** - flags, restrictions, plans, contract modules:
   the whole product rule set is data, unit-testable without a DB.
 
-## API surface (91 endpoints, selected families)
+## API surface (selected families)
 
 | Family | Endpoints | Scope |
 |---|---|---|
-| Accounts | `GET/POST /v1/accounts`, `…/{id}`, `…/balances`, `…/transactions`, `…/statements` | `bank8:ledger:accounts:read/write` |
+| Accounts | `GET/POST /v1/accounts`, `…/{id}`, `POST …/{id}/owner-match` (M2M-only ownership check), `…/balances`, `…/transactions`, `…/statements` | `bank8:ledger:accounts:read/write` |
 | Products | `GET/POST /v1/products`, `…/{id}/activate`, versions | `bank8:ledger:products:*` |
 | Postings | `POST /v1/postings`, `POST /v1/postings/async`, `GET …/{id}`, republish | `bank8:ledger:postings:read/write` |
 | Balances v2 | `GET /v2/balances/{live,end,series}` | `bank8:ledger:balances:read` |

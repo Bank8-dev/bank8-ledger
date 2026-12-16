@@ -18,6 +18,7 @@
 //! RLS tenant-context discipline (context set on the same connection
 //! as the query).
 
+use bank8_ledger_server::handlers::accounts::account_owner_matches;
 use sqlx::Acquire;
 use sqlx::Row;
 use uuid::Uuid;
@@ -118,7 +119,7 @@ async fn account_insert_and_list_roundtrip() {
     // M2M service context (token_tp=m2m + holder:view-all scope): the same
     // 9-arg shape set_tenant_context runs - the accounts holder-scoped
     // SELECT policy admits an env-wide read only from this branch.
-    sqlx::query("SELECT sentin8_set_tenant_context($1, NULL, 'm2m', 'holder:view-all', false, false, false, NULL, 'ledger')")
+    sqlx::query("SELECT sentin8_set_tenant_context($1, NULL, 'm2m', 'sentin8:holder:view-all', false, false, false, NULL, 'ledger')")
         .bind(env_id)
         .execute(&mut *tx)
         .await
@@ -167,6 +168,144 @@ async fn account_insert_and_list_roundtrip() {
     assert_eq!(rows[0].get::<String, _>("status"), "active");
 }
 
+/// A service can verify an account for the linked auth user without
+/// learning the owner's ledger customer id. The match is account-type and
+/// environment scoped, not just a comparison of caller-supplied UUIDs.
+#[tokio::test]
+async fn account_owner_match_is_customer_and_environment_scoped() {
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let env_id = Uuid::new_v4();
+    let other_env_id = Uuid::new_v4();
+    let auth_user_id = Uuid::new_v4();
+    let stranger_auth_user_id = Uuid::new_v4();
+
+    let mut other_tx = account_reader_tx(&pool, other_env_id).await;
+    let other_customer_id = Uuid::new_v4();
+    let other_account_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO ledger.customers (id, env_id, sentin8_auth_user_id, display_name) VALUES ($1, $2, $3, 'Other env')",
+    )
+    .bind(other_customer_id)
+    .bind(other_env_id)
+    .bind(auth_user_id)
+    .execute(&mut *other_tx)
+    .await
+    .expect("insert other-env customer");
+    sqlx::query(
+        "INSERT INTO ledger.accounts (id, env_id, customer_id, account_type, status, denomination) VALUES ($1, $2, $3, 'customer', 'active', 'CAD')",
+    )
+    .bind(other_account_id)
+    .bind(other_env_id)
+    .bind(other_customer_id)
+    .execute(&mut *other_tx)
+    .await
+    .expect("insert other-env account");
+    other_tx.commit().await.expect("commit other-env fixtures");
+
+    let mut tx = account_reader_tx(&pool, env_id).await;
+    let customer_id = Uuid::new_v4();
+    let stranger_id = Uuid::new_v4();
+    let institution_id = Uuid::new_v4();
+    let own_account_id = Uuid::new_v4();
+    let stranger_account_id = Uuid::new_v4();
+    let internal_account_id = Uuid::new_v4();
+    for (id, user_id, customer_type, name) in [
+        (customer_id, Some(auth_user_id), "person", "Owner"),
+        (
+            stranger_id,
+            Some(stranger_auth_user_id),
+            "person",
+            "Stranger",
+        ),
+        (institution_id, None, "institution", "Institution"),
+    ] {
+        sqlx::query(
+            "INSERT INTO ledger.customers (id, env_id, customer_type, sentin8_auth_user_id, display_name) VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(id)
+        .bind(env_id)
+        .bind(customer_type)
+        .bind(user_id)
+        .bind(name)
+        .execute(&mut *tx)
+        .await
+        .expect("insert customer");
+    }
+    for (id, owner, account_type) in [
+        (own_account_id, customer_id, "customer"),
+        (stranger_account_id, stranger_id, "customer"),
+        (internal_account_id, institution_id, "internal"),
+    ] {
+        sqlx::query(
+            "INSERT INTO ledger.accounts (id, env_id, customer_id, account_type, product_type, status, denomination) VALUES ($1, $2, $3, $4, 'test', 'active', 'CAD')",
+        )
+        .bind(id)
+        .bind(env_id)
+        .bind(owner)
+        .bind(account_type)
+        .execute(&mut *tx)
+        .await
+        .expect("insert account");
+    }
+
+    let matched = account_owner_matches(&mut tx, env_id, own_account_id, None, Some(auth_user_id))
+        .await
+        .expect("match own account");
+    assert!(
+        matched.matches,
+        "the linked auth user matches their active customer account"
+    );
+    assert_eq!(matched.account_type.as_deref(), Some("customer"));
+    assert_eq!(matched.product_type.as_deref(), Some("test"));
+    assert_eq!(matched.status.as_deref(), Some("active"));
+    assert_eq!(matched.denomination.as_deref(), Some("CAD"));
+    assert!(
+        account_owner_matches(&mut tx, env_id, own_account_id, Some(customer_id), None)
+            .await
+            .expect("match M2M customer id")
+            .matches,
+        "M2M origination matches by the ledger customer-row id"
+    );
+    assert!(
+        !account_owner_matches(
+            &mut tx,
+            env_id,
+            stranger_account_id,
+            None,
+            Some(auth_user_id),
+        )
+        .await
+        .expect("reject stranger account")
+        .matches,
+        "another customer's account does not match"
+    );
+    assert!(
+        !account_owner_matches(
+            &mut tx,
+            env_id,
+            internal_account_id,
+            None,
+            Some(auth_user_id),
+        )
+        .await
+        .expect("reject internal account")
+        .matches,
+        "an internal account is never a customer's repayment account"
+    );
+    let cross_env =
+        account_owner_matches(&mut tx, env_id, other_account_id, None, Some(auth_user_id))
+            .await
+            .expect("reject other-environment account");
+    assert!(
+        !cross_env.matches,
+        "an account in another environment does not match"
+    );
+    assert_eq!(cross_env.account_type, None);
+    tx.rollback().await.expect("rollback owner-match fixtures");
+}
+
 /// The posting seam: double-entry balances UPSERT + instruction insert
 /// + transaction rows, all in one transaction, then read-back
 /// verification (the read-your-writes check behind the §8.4 incident
@@ -182,7 +321,7 @@ async fn posting_batch_commit_and_readback() {
     // (transaction-local set_config - see handlers.rs::begin_tenant_tx).
     let mut seed = conn.begin().await.expect("seed tx");
     // M2M service context (see set_tenant_context in handlers.rs).
-    sqlx::query("SELECT sentin8_set_tenant_context($1, NULL, 'm2m', 'holder:view-all', false, false, false, NULL, 'ledger')")
+    sqlx::query("SELECT sentin8_set_tenant_context($1, NULL, 'm2m', 'sentin8:holder:view-all', false, false, false, NULL, 'ledger')")
         .bind(env_id)
         .execute(&mut *seed)
         .await
@@ -418,7 +557,7 @@ async fn rls_context_isolation_and_outbox_insert() {
     let mut a = pool.acquire().await.expect("conn a");
     let mut txa = a.begin().await.expect("tx a");
     // M2M service context (see set_tenant_context in handlers.rs).
-    sqlx::query("SELECT sentin8_set_tenant_context($1, NULL, 'm2m', 'holder:view-all', false, false, false, NULL, 'ledger')")
+    sqlx::query("SELECT sentin8_set_tenant_context($1, NULL, 'm2m', 'sentin8:holder:view-all', false, false, false, NULL, 'ledger')")
         .bind(env_id)
         .execute(&mut *txa)
         .await
@@ -826,12 +965,26 @@ async fn seed_accounts(pool: &sqlx::PgPool, env_id: Uuid, count: usize) -> Vec<U
 }
 
 /// Begin a transaction with the ledger tenant context set.
+async fn account_reader_tx<'c>(
+    pool: &'c sqlx::PgPool,
+    env_id: Uuid,
+) -> sqlx::Transaction<'c, sqlx::Postgres> {
+    let mut tx = pool.begin().await.expect("tx");
+    sqlx::query("SELECT sentin8_set_tenant_context($1, NULL, 'm2m', 'bank8:ledger:accounts:read', false, false, false, NULL, 'ledger')")
+        .bind(env_id)
+        .execute(&mut *tx)
+        .await
+        .expect("tenant context");
+    tx
+}
+
+/// Begin a transaction with the ledger M2M account reader tenant context set.
 async fn tenant_tx<'c>(
     pool: &'c sqlx::PgPool,
     env_id: Uuid,
 ) -> sqlx::Transaction<'c, sqlx::Postgres> {
     let mut tx = pool.begin().await.expect("tx");
-    sqlx::query("SELECT sentin8_set_tenant_context($1, NULL, 'm2m', 'holder:view-all', false, false, false, NULL, 'ledger')")
+    sqlx::query("SELECT sentin8_set_tenant_context($1, NULL, 'm2m', 'sentin8:holder:view-all', false, false, false, NULL, 'ledger')")
         .bind(env_id)
         .execute(&mut *tx)
         .await

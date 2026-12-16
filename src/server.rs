@@ -234,6 +234,10 @@ pub fn routes(
             get(handlers::accounts::get_account).put(handlers::accounts::update_account),
         )
         .route(
+            "/v1/accounts/{id}/owner-match",
+            post(handlers::accounts::account_owner_match),
+        )
+        .route(
             "/v1/accounts/{id}/balances",
             get(handlers::accounts::get_account_balances),
         )

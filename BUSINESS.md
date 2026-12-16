@@ -31,7 +31,7 @@ vertical. It delivers:
 | # | Capability area | What the business gets |
 |---|---|---|
 | 1 | Customer records | Banking customer registry, optionally linked to a platform sign-in identity |
-| 2 | Accounts | Open/close/manage customer and internal accounts, with balances, transactions, statements, schedules, attributes, and payment devices |
+| 2 | Accounts | Open/close/manage customer and internal accounts, verify account ownership for trusted workloads, with balances, transactions, statements, schedules, attributes, and payment devices |
 | 3 | Products | Product library with versioned parameters, validation modules, activation lifecycle, and plan assignment + migration |
 | 4 | Postings | Synchronous and asynchronous double-entry posting batches with idempotency, dry-run, post-failure republish, and reversal via adjustments |
 | 5 | Balances | Live and end-of-day balances plus balance time series per account |

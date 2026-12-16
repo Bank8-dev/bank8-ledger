@@ -860,6 +860,57 @@
         ]
       }
     },
+    "/v1/accounts/{id}/owner-match": {
+      "post": {
+        "tags": [
+          "ledger"
+        ],
+        "summary": "`POST /v1/accounts/{id}/owner-match` - compare a customer account to one\nowner identity without returning the account owner's identity.",
+        "operationId": "account_owner_match",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Account ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountOwnerMatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Owner match and safe account metadata",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountOwnerMatchResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "M2M caller and bank8:ledger:accounts:read scope required"
+          }
+        },
+        "security": [
+          {
+            "bank8:ledger:accounts:read": []
+          }
+        ]
+      }
+    },
     "/v1/accounts/{id}/schedule-tags": {
       "post": {
         "tags": [
@@ -6086,6 +6137,64 @@
           },
           "value": {
             "$ref": "#/components/schemas/Value"
+          }
+        }
+      },
+      "AccountOwnerMatchRequest": {
+        "type": "object",
+        "description": "Service-only request to compare a customer account to one owner identity.",
+        "properties": {
+          "auth_user_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Sentin8:Auth user id for a signed-in customer session."
+          },
+          "customer_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Ledger customer-row id for M2M origination."
+          }
+        }
+      },
+      "AccountOwnerMatchResponse": {
+        "type": "object",
+        "description": "Safe account metadata and an owner-match result, without the account\nowner's ledger identity.",
+        "required": [
+          "matches"
+        ],
+        "properties": {
+          "account_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "denomination": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "matches": {
+            "type": "boolean"
+          },
+          "product_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },

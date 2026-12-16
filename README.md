@@ -76,6 +76,9 @@ graph TD
 - `set_tenant_context[_ext]` - the RLS stamping helpers; context is
   transaction-local and shares the connection with every dependent
   query.
+- `POST /v1/accounts/{id}/owner-match` - a workload-only, environment-
+  scoped check that returns whether a customer account belongs to an
+  auth user, without returning the account owner's ledger identity.
 
 ## Rationale, Trade-offs, and Alternatives
 

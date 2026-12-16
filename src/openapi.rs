@@ -34,6 +34,7 @@ use crate::handlers;
         handlers::accounts::create_account,
         handlers::accounts::list_accounts,
         handlers::accounts::get_account,
+        handlers::accounts::account_owner_match,
         handlers::accounts::update_account,
         handlers::accounts::get_account_balances,
         handlers::accounts::get_account_effective_rate,

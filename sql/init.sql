@@ -1046,9 +1046,12 @@ CREATE POLICY accounts_select ON ledger.accounts FOR SELECT USING (
                       SELECT id FROM ledger.customers
                       WHERE sentin8_auth_user_id = sentin8_current_sentin8_auth_user_id()
                     ))
-                OR (sentin8_has_scope('sentin8:holder:view-all')
-                    AND sentin8_current_token_tp() = 'm2m'
-                    AND env_id = sentin8_current_env_id())
+                OR (sentin8_current_token_tp() = 'm2m'
+                    AND env_id = sentin8_current_env_id()
+                    AND (
+                        sentin8_has_scope('sentin8:holder:view-all')
+                        OR sentin8_has_scope('bank8:ledger:accounts:read')
+                    ))
                 -- Staff-override branch (isolation-design §10.1): the
                 -- handler validated the caller's org relationship and
                 -- stamped the request - counterparty plumbing (internal

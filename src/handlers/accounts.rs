@@ -11,7 +11,7 @@ use axum::{
     Json,
 };
 use rust_decimal::Decimal;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -110,6 +110,75 @@ pub struct AccountResponse {
     /// Null if no balance row exists yet (new account with no postings).
     #[serde(skip_serializing_if = "Option::is_none", rename = "currentBalance")]
     pub current_balance: Option<Decimal>,
+}
+
+/// Service-only request to compare a customer account to one owner identity.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct AccountOwnerMatchRequest {
+    /// Ledger customer-row id for M2M origination.
+    pub customer_id: Option<Uuid>,
+    /// Sentin8:Auth user id for a signed-in customer session.
+    pub auth_user_id: Option<Uuid>,
+}
+
+/// Safe account metadata and an owner-match result, without the account
+/// owner's ledger identity.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AccountOwnerMatchResponse {
+    pub matches: bool,
+    pub account_type: Option<String>,
+    pub product_type: Option<String>,
+    pub status: Option<String>,
+    pub denomination: Option<String>,
+}
+
+/// Compare an account to exactly one owner identity inside the ledger-owned
+/// schema. The caller must set tenant context on `conn` before calling this.
+pub async fn account_owner_matches(
+    conn: &mut sqlx::PgConnection,
+    env_id: Uuid,
+    account_id: Uuid,
+    customer_id: Option<Uuid>,
+    auth_user_id: Option<Uuid>,
+) -> Result<AccountOwnerMatchResponse, sqlx::Error> {
+    let row: Option<(String, Option<String>, String, String, bool)> = sqlx::query_as(
+        r#"SELECT a.account_type, a.product_type, a.status, a.denomination,
+                  CASE WHEN a.account_type = 'customer' AND a.status = 'active'
+                       THEN EXISTS (
+                           SELECT 1 FROM customers c
+                            WHERE c.id = a.customer_id AND c.env_id = a.env_id
+                              AND (($3::uuid IS NOT NULL AND c.id = $3)
+                                OR ($4::uuid IS NOT NULL AND c.sentin8_auth_user_id = $4))
+                       )
+                       ELSE FALSE
+                  END AS matches
+             FROM accounts a
+            WHERE a.id = $1 AND a.env_id = $2 AND a.deleted_at IS NULL"#,
+    )
+    .bind(account_id)
+    .bind(env_id)
+    .bind(customer_id)
+    .bind(auth_user_id)
+    .fetch_optional(conn)
+    .await?;
+    Ok(match row {
+        Some((account_type, product_type, status, denomination, matches)) => {
+            AccountOwnerMatchResponse {
+                matches,
+                account_type: Some(account_type),
+                product_type,
+                status: Some(status),
+                denomination: Some(denomination),
+            }
+        }
+        None => AccountOwnerMatchResponse {
+            matches: false,
+            account_type: None,
+            product_type: None,
+            status: None,
+            denomination: None,
+        },
+    })
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -711,6 +780,55 @@ pub async fn get_account(
     };
     let row = row.ok_or_else(|| (StatusCode::NOT_FOUND, "account not found".to_string()))?;
     Ok(Json(row_to_account(&row)))
+}
+
+/// `POST /v1/accounts/{id}/owner-match` - compare a customer account to one
+/// owner identity without returning the account owner's identity.
+#[utoipa::path(
+    post,
+    path = "/v1/accounts/{id}/owner-match",
+    params(("id" = Uuid, Path, description = "Account ID")),
+    request_body = AccountOwnerMatchRequest,
+    responses(
+        (status = 200, description = "Owner match and safe account metadata", body = AccountOwnerMatchResponse),
+        (status = 403, description = "M2M caller and bank8:ledger:accounts:read scope required"),
+    ),
+    security(("bank8:ledger:accounts:read" = [])),
+    tag = "ledger",
+)]
+pub async fn account_owner_match(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(req): Json<AccountOwnerMatchRequest>,
+) -> Result<Json<AccountOwnerMatchResponse>, (StatusCode, String)> {
+    let a = auth::verify_token(&state.config, &headers).await?;
+    if a.claims.token_tp != "m2m" {
+        return Err((StatusCode::FORBIDDEN, "an M2M caller is required".into()));
+    }
+    if req.customer_id.is_some() == req.auth_user_id.is_some() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "exactly one of customer_id or auth_user_id is required".into(),
+        ));
+    }
+    crate::policy::require(
+        &state.policy,
+        &a,
+        &headers,
+        sentin8::shield::EvalTarget::new("bank8:ledger:accounts:read"),
+    )
+    .await?;
+    let mut conn = state.pool.begin().await.map_err(err_db)?;
+    set_tenant_context_ext(&mut conn, a.env_id(), &a)
+        .await
+        .map_err(err_db)?;
+    let result =
+        account_owner_matches(&mut conn, a.env_id(), id, req.customer_id, req.auth_user_id)
+            .await
+            .map_err(err_db)?;
+    conn.commit().await.map_err(err_db)?;
+    Ok(Json(result))
 }
 
 /// `PUT /v1/accounts/{id}` - update account (status, nickname).
