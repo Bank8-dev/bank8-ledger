@@ -13,6 +13,7 @@ pub mod deferred_fees;
 pub mod deposits;
 pub mod equity;
 pub mod func_hooks;
+pub mod funding_places;
 pub mod handlers;
 pub mod holds;
 pub mod interest;

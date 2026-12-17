@@ -329,7 +329,7 @@ authorization gates (Shield step-5 targets; every handler also
 
 | Family | Endpoints | Gate |
 |---|---|---|
-| Accounts | `GET/POST /v1/accounts`, `GET /v1/accounts/{id}`, `POST /v1/accounts/{id}/owner-match` (M2M only; returns whether the customer account belongs to the supplied auth user, never the owner's identity), `…/balances`, `…/transactions`, `…/statements`, `…/schedules`, `…/attributes`, `…/devices`, `…/schedule-tags` | `bank8:ledger:accounts:read` / `:write` |
+| Accounts | `GET/POST /v1/accounts`, `GET /v1/accounts/{id}`, `POST /v1/accounts/{id}/owner-match` (M2M only; returns whether the customer account belongs to the supplied auth user, never the owner's identity), `…/balances`, `…/transactions`, `…/statements`, `…/schedules`, `…/attributes`, `…/devices`, `…/schedule-tags`, `…/effective-rate`, `…/funding-places` (the customer's own places that could fund this account, ranked by the order the caller asks for) | `bank8:ledger:accounts:read` / `:write` |
 | Holds | `POST /v1/holds`, `GET /v1/holds/{id}`, `DELETE /v1/holds/{id}` (release), `GET /v1/accounts/{id}/holds`, `GET /v1/accounts/{id}/availability` | `bank8:ledger:holds:read` / `:write` |
 | Products | `GET/POST /v1/products`, `GET /v1/products/{id}`, `POST …/{id}/activate`, `…/{id}/versions` | `bank8:ledger:products:read` / `:write` / `:publish` |
 | Postings | `POST /v1/postings`, `POST /v1/postings/async`, `GET /v1/postings/{id}`, `GET …/instructions`, `GET /v1/post-posting-failures`, `POST …/{id}/republish` | `bank8:ledger:postings:read` / `:write` / `:dry_run` |
@@ -397,6 +397,36 @@ confirmed and then left alone for a year is still trustworthy is the
 consumer's decision against its own staleness window; the ledger reports
 the time and never decides for it. A product with no rate module answers
 with no rate, and an answer with no rate is not a rate of zero.
+
+**Funding places.** A spending account can be short of a purchase, and the
+customer's own money elsewhere is the natural source. `GET
+/v1/accounts/{id}/funding-places` answers the customer's own active
+customer accounts that could fund this account, each with what it can
+give now (balance less active holds, floored at zero), its effective
+deposit rate and when that rate was last confirmed. The arithmetic lives
+in `funding_places` as pure functions (`eligibility`, `rank`, `plan`), so
+a product's funding rule is a function call and not an I/O path.
+
+The rules:
+
+1. **The order is the caller's, never the ledger's.** The caller asks for
+   `least_yield_first` or `most_yield_first`; the ledger applies the one it
+   is given and never picks a policy of its own. A caller that asks for no
+   order gets the places unranked. An unknown order word is refused (422),
+   never silently one of the two.
+2. **Not every account is a source.** The account being funded, an account
+   in another denomination, an account with nothing available, a term
+   deposit (it cannot be withdrawn at a moment's notice) and an account
+   whose rate was never confirmed or is older than `max_rate_age_hours`
+   are left out. An unknown rate is not a cheap rate.
+3. **The plan takes only what covers the shortfall.** With `?shortfall=`
+   the answer also carries the legs that cover it: each place gives at
+   most what it holds, and the plan stops once the shortfall is covered. A
+   plan whose total is below the shortfall means the places cannot cover
+   it - the caller decides what to do, never this route.
+4. **Holder-scoped like every account read.** A customer sees only their
+   own places; a service caller names the customer through the account and
+   never learns another customer's accounts.
 
 Internal (proxy-back, M2M bearer + env cross-check):
 

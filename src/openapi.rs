@@ -37,7 +37,7 @@ use crate::handlers;
         handlers::accounts::account_owner_match,
         handlers::accounts::update_account,
         handlers::accounts::get_account_balances,
-        handlers::accounts::get_account_effective_rate,
+        handlers::accounts::get_account_effective_rate,        handlers::funding_places::get_funding_places,
         handlers::accounts::get_account_transactions,
         handlers::accounts::get_account_statements,        // ── Holds ─────────────────────────────────────────────────────
         handlers::holds::place_hold,
@@ -196,6 +196,10 @@ use crate::handlers;
     components(schemas(
         // Account types
         handlers::accounts::AccountResponse,
+        handlers::funding_places::FundingPlacesResponse,
+        handlers::funding_places::FundingPlaceResponse,
+        handlers::funding_places::FundingLegResponse,
+        handlers::funding_places::FundingPlacesQuery,
         handlers::accounts::CreateAccountRequest,
         handlers::accounts::UpdateAccountRequest,
         handlers::accounts::ListAccountsQuery,

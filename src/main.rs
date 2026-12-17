@@ -38,6 +38,8 @@ mod equity;
 #[allow(dead_code)]
 mod func_hooks;
 #[allow(dead_code)]
+mod funding_places;
+#[allow(dead_code)]
 mod handlers;
 #[allow(dead_code)]
 mod holds;

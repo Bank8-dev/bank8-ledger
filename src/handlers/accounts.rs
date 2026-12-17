@@ -57,7 +57,7 @@ fn is_customer_holder(auth: &auth::AuthContext) -> bool {
 /// list from the read handlers. The app is responsible for creating the
 /// customer row via `POST /v1/customers` after sign-up (e.g. eBank does
 /// this, eFintech does not).
-async fn resolve_caller_customer_id(
+pub(crate) async fn resolve_caller_customer_id(
     conn: &mut sqlx::PgConnection,
     auth: &auth::AuthContext,
 ) -> Option<Uuid> {

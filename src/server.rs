@@ -246,6 +246,10 @@ pub fn routes(
             get(handlers::accounts::get_account_effective_rate),
         )
         .route(
+            "/v1/accounts/{id}/funding-places",
+            get(handlers::funding_places::get_funding_places),
+        )
+        .route(
             "/v1/accounts/{id}/transactions",
             get(handlers::accounts::get_account_transactions),
         )

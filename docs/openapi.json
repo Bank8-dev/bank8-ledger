@@ -800,6 +800,91 @@
         ]
       }
     },
+    "/v1/accounts/{id}/funding-places": {
+      "get": {
+        "tags": [
+          "ledger"
+        ],
+        "summary": "`GET /v1/accounts/{id}/funding-places` - the customer's own accounts that\ncould fund this account short.",
+        "description": "Holder-scoped like the other account reads: a customer sees only their\nown places. Service callers (the card switch) name the customer through\nthe account, and never learn another customer's accounts.",
+        "operationId": "get_funding_places",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The account to fund",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "order",
+            "in": "path",
+            "description": "`least_yield_first` or `most_yield_first`. Omitted means the caller\ndoes not rank by yield and gets the places in the account order.",
+            "required": true,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "max_rate_age_hours",
+            "in": "path",
+            "description": "How old a confirmed rate may be, in hours, before the place is left\nout as unknown.",
+            "required": true,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          },
+          {
+            "name": "shortfall",
+            "in": "path",
+            "description": "A shortfall to plan for. When present the answer also carries the\nlegs that cover it, in the requested order (each place giving at most\nwhat it holds).",
+            "required": true,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The customer's funding places",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FundingPlacesResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing bank8:ledger:balances:read scope"
+          },
+          "404": {
+            "description": "Account not found or not the caller's own"
+          },
+          "422": {
+            "description": "Unknown funding order"
+          }
+        },
+        "security": [
+          {
+            "bank8:ledger:balances:read": []
+          }
+        ]
+      }
+    },
     "/v1/accounts/{id}/holds": {
       "get": {
         "tags": [
@@ -8130,6 +8215,137 @@
             "type": "boolean"
           },
           "result": {}
+        }
+      },
+      "FundingLegResponse": {
+        "type": "object",
+        "description": "One leg of a planned top-up: how much to move out of one place.",
+        "required": [
+          "account_id",
+          "amount"
+        ],
+        "properties": {
+          "account_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "amount": {
+            "type": "string"
+          }
+        }
+      },
+      "FundingPlaceResponse": {
+        "type": "object",
+        "description": "One place, as the API returns it.",
+        "required": [
+          "account_id",
+          "denomination",
+          "available",
+          "withdrawable"
+        ],
+        "properties": {
+          "account_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "available": {
+            "type": "string",
+            "description": "What the place can give now: balance less active holds, floored at\nzero."
+          },
+          "denomination": {
+            "type": "string"
+          },
+          "rate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The effective annual rate the place earns, as a decimal fraction.\nAbsent when the place earns no rate at all."
+          },
+          "rate_confirmed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When that rate was last confirmed."
+          },
+          "withdrawable": {
+            "type": "boolean",
+            "description": "Whether the place may be drawn at a moment's notice."
+          }
+        }
+      },
+      "FundingPlacesQuery": {
+        "type": "object",
+        "properties": {
+          "max_rate_age_hours": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How old a confirmed rate may be, in hours, before the place is left\nout as unknown."
+          },
+          "order": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`least_yield_first` or `most_yield_first`. Omitted means the caller\ndoes not rank by yield and gets the places in the account order."
+          },
+          "shortfall": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A shortfall to plan for. When present the answer also carries the\nlegs that cover it, in the requested order (each place giving at most\nwhat it holds)."
+          }
+        }
+      },
+      "FundingPlacesResponse": {
+        "type": "object",
+        "description": "The funding-places answer.",
+        "required": [
+          "account_id",
+          "denomination",
+          "places",
+          "legs",
+          "total"
+        ],
+        "properties": {
+          "account_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The account the shortfall is on."
+          },
+          "denomination": {
+            "type": "string"
+          },
+          "legs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FundingLegResponse"
+            },
+            "description": "The legs that cover the requested shortfall, when one was asked for."
+          },
+          "order": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The order applied, when the caller asked for one."
+          },
+          "places": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FundingPlaceResponse"
+            }
+          },
+          "total": {
+            "type": "string",
+            "description": "What the legs move in total. A total below the shortfall means the\nplaces cannot cover it."
+          }
         }
       },
       "GlobalParameterResponse": {

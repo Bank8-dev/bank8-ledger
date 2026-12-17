@@ -293,7 +293,7 @@ CREATE TABLE IF NOT EXISTS ledger.customers (
     -- (optionally linked to a Sentin8:Auth user); 'institution' = the bank
     -- itself in this env (one per env, created by seed_internal_accounts -
     -- owns the internal chart-of-accounts so customer_id is never NULL);
-    -- 'business' = a business customer (Business Earn) that is neither a
+    -- 'business' = a business customer that is neither a
     -- person nor the bank itself - it may own an account and a debit card
     -- like any customer. The institution row NEVER links an auth user
     -- (sentin8_auth_user_id stays NULL) so the §4.3c holder subquery can
@@ -336,7 +336,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_customers_institution_uniq
     ON ledger.customers (env_id)
     WHERE customer_type = 'institution';
 
--- Widen the party vocabulary to include a business customer (Business Earn).
+-- Widen the party vocabulary to include a business customer.
 -- The CREATE above already carries it on a fresh schema; this upgrades an
 -- already-provisioned database idempotently.
 DO $$

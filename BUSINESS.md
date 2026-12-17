@@ -89,6 +89,7 @@ vertical. It delivers:
 | Account numbering | Account numbers are generated per product; unique within the environment |
 | Balances & transactions | Every account exposes its current balances (by denomination/address/phase), its full transaction history, and paged statements |
 | Holds | An account's spendable money is its balance less its active holds. A hold reserves without moving (a card authorisation, a pending cheque, a dispute): placement checks availability inside the account's lock window so the same money cannot be reserved twice; a release is final and records why; a retried authorisation returns the existing hold instead of stacking. Customers see holds on their own accounts only |
+| Funding places | When an account is short, the customer's own other accounts are the source: the ledger answers which of the customer's own accounts can fund this one, what each can give now, what it earns and when that rate was confirmed. The caller chooses the order (cheapest first or dearest first); the ledger never picks a product policy. An account in another currency, an empty account, a term deposit and a place whose rate is unknown or stale are not sources - an unknown rate is never a cheap rate |
 | Payment devices | Each account can carry registered payment devices (e.g. cards) for payment routing |
 | Attributes | Key-value account attributes extend account data without schema changes |
 | Schedule tags | Accounts can be tagged for schedule routing/selection so schedules target groups, not one-by-one lists |
