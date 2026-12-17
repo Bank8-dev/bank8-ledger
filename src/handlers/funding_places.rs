@@ -120,7 +120,7 @@ pub async fn get_funding_places(
     Path(id): Path<Uuid>,
     Query(q): Query<FundingPlacesQuery>,
 ) -> Result<Json<FundingPlacesResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -165,7 +165,7 @@ pub async fn get_funding_places(
     let Some((target_customer, denomination, account_type)) = target else {
         return Err((StatusCode::NOT_FOUND, "account not found".into()));
     };
-    if a.is_holder() {
+    if crate::auth::is_customer_holder(&a) {
         let caller_customer =
             crate::handlers::accounts::resolve_caller_customer_id(&mut conn, &a).await;
         if caller_customer.is_none() || caller_customer != target_customer {

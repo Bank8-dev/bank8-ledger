@@ -47,7 +47,7 @@ async fn holder_scope_ids(conn: &mut sqlx::PgConnection, auth: &auth::AuthContex
     // Defence-in-depth (§4.3c): holders only see their own customer accounts.
     // Returns [] for non-holders (no filter) and a scout scan for holders
     // with no accounts (never leaks env-wide rows).
-    if !auth.is_holder() {
+    if !crate::auth::is_customer_holder(auth) {
         return Vec::new();
     }
     let user_id = auth.claims.sentin8_auth_user_uuid().unwrap_or_default();
@@ -102,8 +102,16 @@ pub async fn balances_v2_live(
             WHERE ($1::uuid IS NULL OR b.account_id = $1)
               AND ($2::uuid IS NULL OR b.account_id = $2)"#,
     )
-    .bind(if a.is_holder() { None } else { first_holder })
-    .bind(if a.is_holder() { first_holder } else { None })
+    .bind(if crate::auth::is_customer_holder(&a) {
+        None
+    } else {
+        first_holder
+    })
+    .bind(if crate::auth::is_customer_holder(&a) {
+        first_holder
+    } else {
+        None
+    })
     .fetch_all(&mut *conn)
     .await
     .map_err(err_db)?;
@@ -189,7 +197,7 @@ pub async fn balances_v2_series(
     .bind(q.account_id)
     .bind(q.from)
     .bind(q.to)
-    .bind(if a.is_holder() {
+    .bind(if crate::auth::is_customer_holder(&a) {
         first_holder
     } else {
         None::<Uuid>

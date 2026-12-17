@@ -31,7 +31,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::auth;
-use crate::handlers::{err_db, set_tenant_context, AppState};
+use crate::handlers::{err_db, set_tenant_context_ext, AppState};
 use crate::holds::{self, ActiveHold, HoldError};
 
 /// A hold row as the API returns it: the reservation, its reason, the
@@ -143,7 +143,10 @@ async fn verify_holder_account_access(
     auth: &auth::AuthContext,
     account_id: Uuid,
 ) -> Result<(), (StatusCode, String)> {
-    if !auth.claims.is_holder() {
+    // The rule is the service's (`auth::is_customer_holder`): a service
+    // caller - the authorization switch, the feeds, the sweep - is not a
+    // customer holder and reaches any account in the tenant.
+    if !crate::auth::is_customer_holder(auth) {
         return Ok(());
     }
     // The owner is the ACTING user (act.sub for CIBA delegates) - the same
@@ -200,7 +203,7 @@ pub async fn place_hold(
     headers: HeaderMap,
     Json(req): Json<PlaceHoldRequest>,
 ) -> Result<Json<HoldResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -225,7 +228,7 @@ pub async fn place_hold(
         .filter(|s| !s.is_empty());
 
     let mut tx = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context(&mut tx, a.env_id())
+    set_tenant_context_ext(&mut tx, a.env_id(), &a)
         .await
         .map_err(err_db)?;
     verify_holder_account_access(&mut tx, &a, req.account_id).await?;
@@ -381,7 +384,7 @@ pub async fn get_hold(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<HoldResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -390,7 +393,7 @@ pub async fn get_hold(
     )
     .await?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context(&mut conn, a.env_id())
+    set_tenant_context_ext(&mut conn, a.env_id(), &a)
         .await
         .map_err(err_db)?;
     let row = sqlx::query(&format!("SELECT {HOLD_COLUMNS} FROM holds WHERE id = $1"))
@@ -440,7 +443,7 @@ pub async fn release_hold(
     Path(id): Path<Uuid>,
     Json(req): Json<ReleaseHoldRequest>,
 ) -> Result<Json<HoldResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -449,7 +452,7 @@ pub async fn release_hold(
     )
     .await?;
     let mut tx = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context(&mut tx, a.env_id())
+    set_tenant_context_ext(&mut tx, a.env_id(), &a)
         .await
         .map_err(err_db)?;
     let current = sqlx::query(&format!(
@@ -546,7 +549,7 @@ pub async fn list_account_holds(
     Path(id): Path<Uuid>,
     Query(q): Query<ListHoldsQuery>,
 ) -> Result<Json<Vec<HoldResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -555,7 +558,7 @@ pub async fn list_account_holds(
     )
     .await?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context(&mut conn, a.env_id())
+    set_tenant_context_ext(&mut conn, a.env_id(), &a)
         .await
         .map_err(err_db)?;
     verify_holder_account_access(&mut conn, &a, id).await?;
@@ -610,7 +613,7 @@ pub async fn get_account_availability(
     Path(id): Path<Uuid>,
     Query(q): Query<AvailabilityQuery>,
 ) -> Result<Json<AvailabilityResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -619,7 +622,7 @@ pub async fn get_account_availability(
     )
     .await?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context(&mut conn, a.env_id())
+    set_tenant_context_ext(&mut conn, a.env_id(), &a)
         .await
         .map_err(err_db)?;
     verify_holder_account_access(&mut conn, &a, id).await?;

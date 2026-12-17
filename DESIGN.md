@@ -488,6 +488,20 @@ sequenceDiagram
 
 - **Auth**: platform 8-step pipeline; step 5 is the only gate
   (embedded Shield, live-resolved roles, enforced scope-mirror set).
+- **Service callers**: a bearer JWT always wins. When no Authorization
+  header is present, the identity is the platform-workload certificate
+  resolved from the TLS-injected `X-Sentin8-Client-Cert-*` headers
+  (`auth::verify`). Every route a service caller reaches - postings,
+  holds, availability, accounts, funding places - uses that fallback, not
+  `verify_token` alone: the authorization switch and the credit engine
+  present a certificate and no token, so a bearer-only read would answer
+  401 on the path the money path depends on.
+- **A service caller is not a customer holder**: `auth::is_customer_holder`
+  answers false for `token_tp = m2m` (M2M token or workload certificate),
+  which is the rule the credit engine already applies. `!holder:view-all`
+  alone would classify every workload certificate as a customer holder (the
+  scope is M2M-only and no grant carries it), and a holder with no acting
+  user id is answered not-found.
 - **Tenant resolution**: token `env_id` claims; `X-Sentin8-Env-Id`
   honored for BFF-forwarded requests; unresolved context is rejected.
 - **RLS context**: `set_tenant_context[_ext]` on the same

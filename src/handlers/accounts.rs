@@ -40,7 +40,11 @@ use crate::handlers::{err_db, set_staff_override_context, set_tenant_context_ext
 /// too: they lack the view-all scope, and `resolve_caller_customer_id` below
 /// resolves the CUSTOMER they are acting for via `acting_user_uuid()`.
 fn is_customer_holder(auth: &auth::AuthContext) -> bool {
-    auth.claims.is_holder()
+    // One rule for the whole service (`auth::is_customer_holder`): a service
+    // caller (M2M token or workload certificate) is never a customer holder,
+    // whatever its scopes say. A scope-only rule classified the authorization
+    // switch as a holder and answered it not-found.
+    auth::is_customer_holder(auth)
 }
 
 /// Resolve the caller's `customers.id` for holder-scoped callers.
@@ -271,7 +275,7 @@ pub async fn create_account(
     headers: HeaderMap,
     Json(req): Json<CreateAccountRequest>,
 ) -> Result<Json<AccountResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -537,7 +541,7 @@ pub async fn list_accounts(
     headers: HeaderMap,
     Query(q): Query<ListAccountsQuery>,
 ) -> Result<Json<Vec<AccountResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -732,7 +736,7 @@ pub async fn get_account(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<AccountResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -802,7 +806,7 @@ pub async fn account_owner_match(
     Path(id): Path<Uuid>,
     Json(req): Json<AccountOwnerMatchRequest>,
 ) -> Result<Json<AccountOwnerMatchResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     if a.claims.token_tp != "m2m" {
         return Err((StatusCode::FORBIDDEN, "an M2M caller is required".into()));
     }
@@ -850,7 +854,7 @@ pub async fn update_account(
     Path(id): Path<Uuid>,
     Json(req): Json<UpdateAccountRequest>,
 ) -> Result<Json<AccountResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -956,7 +960,7 @@ pub async fn get_account_balances(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Vec<BalanceResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -1049,7 +1053,7 @@ pub async fn get_account_effective_rate(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<EffectiveRateResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -1188,7 +1192,7 @@ pub async fn get_account_transactions(
     Path(id): Path<Uuid>,
     Query(q): Query<TransactionQuery>,
 ) -> Result<Json<Vec<TransactionResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -1286,7 +1290,7 @@ pub async fn get_account_statements(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Vec<StatementResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
