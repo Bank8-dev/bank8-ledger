@@ -7335,6 +7335,13 @@
           "display_name"
         ],
         "properties": {
+          "customer_type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`person` (the default) or `business`. `institution` is reserved: the\nbank itself, created by seeding, never by this route."
+          },
           "display_name": {
             "type": "string"
           },
@@ -7544,12 +7551,17 @@
           "id",
           "display_name",
           "status",
+          "customer_type",
           "created_at"
         ],
         "properties": {
           "created_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "customer_type": {
+            "type": "string",
+            "description": "`person`, `institution` (the bank itself) or `business`."
           },
           "display_name": {
             "type": "string"

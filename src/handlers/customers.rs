@@ -25,6 +25,8 @@ pub struct CustomerResponse {
     pub email: Option<String>,
     pub phone: Option<String>,
     pub status: String,
+    /// `person`, `institution` (the bank itself) or `business`.
+    pub customer_type: String,
     pub sentin8_auth_user_id: Option<Uuid>,
     pub created_at: chrono::DateTime<chrono::Utc>,
     /// Resolved display name: uses customers.display_name if non-empty,
@@ -42,6 +44,10 @@ pub struct CreateCustomerRequest {
     pub display_name: String,
     pub email: Option<String>,
     pub phone: Option<String>,
+    /// `person` (the default) or `business`. `institution` is reserved: the
+    /// bank itself, created by seeding, never by this route.
+    #[serde(default)]
+    pub customer_type: Option<String>,
     /// Target env_id, honoured for STAFF tokens (org-validated) exactly like
     /// `GET /v1/customers?env_id=`. Omitted -> the env this REQUEST is for
     /// (the TLS `x-sentin8-env-id` header), so create and list agree.
@@ -189,16 +195,31 @@ pub async fn create_customer(
         }
     }
 
+    // The party kind: `person` (default) or `business`. `institution` is
+    // the bank itself and is created by seeding, never by this route, so it
+    // is refused here.
+    let customer_type = match req.customer_type.as_deref().map(str::trim) {
+        None | Some("") | Some("person") => "person",
+        Some("business") => "business",
+        Some(other) => {
+            return Err((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!("unknown customer_type: {other}"),
+            ))
+        }
+    };
+
     let row = sqlx::query(
-        r#"INSERT INTO customers (env_id, display_name, email, phone, sentin8_auth_user_id)
-           VALUES ($1, $2, $3, $4, $5)
-           RETURNING id, display_name, email, phone, status, sentin8_auth_user_id, created_at"#,
+        r#"INSERT INTO customers (env_id, display_name, email, phone, sentin8_auth_user_id, customer_type)
+           VALUES ($1, $2, $3, $4, $5, $6)
+           RETURNING id, display_name, email, phone, status, customer_type, sentin8_auth_user_id, created_at"#,
     )
     .bind(requested_env)
     .bind(&req.display_name)
     .bind(req.email.as_deref())
     .bind(req.phone.as_deref())
     .bind(sentin8_auth_user_id)
+    .bind(customer_type)
     .fetch_one(&mut *conn)
     .await;
     let row = match row {
@@ -349,9 +370,9 @@ pub async fn list_customers(
         let pattern = format!("%{}%", s.trim());
         sqlx::query(
             r#"SELECT c.id, c.display_name, c.email, c.phone, c.status,
-                      c.sentin8_auth_user_id, c.created_at
+                      c.customer_type, c.sentin8_auth_user_id, c.created_at
                  FROM customers c
-                WHERE c.customer_type = 'person'
+                WHERE c.customer_type IN ('person', 'business')
                   AND (c.display_name ILIKE $1 OR c.email ILIKE $1)
                   AND c.env_id = $2
                 ORDER BY c.created_at DESC"#,
@@ -364,9 +385,9 @@ pub async fn list_customers(
     } else {
         sqlx::query(
             r#"SELECT c.id, c.display_name, c.email, c.phone, c.status,
-                      c.sentin8_auth_user_id, c.created_at
+                      c.customer_type, c.sentin8_auth_user_id, c.created_at
                  FROM customers c
-                WHERE c.customer_type = 'person' AND c.env_id = $1
+                WHERE c.customer_type IN ('person', 'business') AND c.env_id = $1
                 ORDER BY c.created_at DESC"#,
         )
         .bind(effective_env_id)
@@ -447,7 +468,7 @@ pub async fn get_customer(
         .map_err(err_db)?;
     let row = sqlx::query(
         r#"SELECT c.id, c.display_name, c.email, c.phone, c.status,
-                  c.sentin8_auth_user_id, c.created_at
+                  c.customer_type, c.sentin8_auth_user_id, c.created_at
              FROM customers c
             WHERE c.id = $1 AND c.env_id = $2"#,
     )
@@ -491,12 +512,15 @@ fn row_to_customer(row: &sqlx::postgres::PgRow) -> CustomerResponse {
         sentin8_auth_email.filter(|e| !e.is_empty())
     };
 
+    let customer_type: Option<String> = row.try_get("customer_type").ok().flatten();
+
     CustomerResponse {
         id: row.get("id"),
         display_name,
         email,
         phone: row.get("phone"),
         status: row.get("status"),
+        customer_type: customer_type.unwrap_or_else(|| "person".into()),
         sentin8_auth_user_id: row.get("sentin8_auth_user_id"),
         created_at: row.get("created_at"),
         resolved_display_name,

@@ -292,12 +292,15 @@ CREATE TABLE IF NOT EXISTS ledger.customers (
     -- Party type (F8 institution scout): 'person' = a human customer
     -- (optionally linked to a Sentin8:Auth user); 'institution' = the bank
     -- itself in this env (one per env, created by seed_internal_accounts -
-    -- owns the internal chart-of-accounts so customer_id is never NULL).
-    -- The institution row NEVER links an auth user (sentin8_auth_user_id
-    -- stays NULL) so the §4.3c holder subquery can never match it - it is
-    -- structurally invisible to customers. account_type remains the
-    -- enforcement discriminator; customer_type is modeling + audit.
-    customer_type   TEXT NOT NULL DEFAULT 'person' CHECK (customer_type IN ('person', 'institution')),
+    -- owns the internal chart-of-accounts so customer_id is never NULL);
+    -- 'business' = a business customer (Business Earn) that is neither a
+    -- person nor the bank itself - it may own an account and a debit card
+    -- like any customer. The institution row NEVER links an auth user
+    -- (sentin8_auth_user_id stays NULL) so the §4.3c holder subquery can
+    -- never match it - it is structurally invisible to customers.
+    -- account_type remains the enforcement discriminator; customer_type is
+    -- modeling + audit.
+    customer_type   TEXT NOT NULL DEFAULT 'person' CHECK (customer_type IN ('person', 'institution', 'business')),
     -- Sentin8:Auth user link (Epic 15.6). Nullable - customers often exist before
     -- they sign up (in-branch onboarding, KYC import). Stamped by Bank8:Ledger
     -- `POST /v1/customers/{id}/link-auth` when the customer completes Sentin8:Auth
@@ -332,6 +335,25 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_customers_sentin8_auth_user_uniq
 CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_customers_institution_uniq
     ON ledger.customers (env_id)
     WHERE customer_type = 'institution';
+
+-- Widen the party vocabulary to include a business customer (Business Earn).
+-- The CREATE above already carries it on a fresh schema; this upgrades an
+-- already-provisioned database idempotently.
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_constraint
+         WHERE conname = 'customers_customer_type_check'
+           AND conrelid = 'ledger.customers'::regclass
+    ) THEN
+        ALTER TABLE ledger.customers DROP CONSTRAINT customers_customer_type_check;
+    END IF;
+    ALTER TABLE ledger.customers
+        ADD CONSTRAINT customers_customer_type_check
+        CHECK (customer_type IN ('person', 'institution', 'business'));
+EXCEPTION WHEN duplicate_object THEN
+    NULL;
+END $$;
 
 -- Bank8:Ledger flag definitions
 CREATE TABLE IF NOT EXISTS ledger.flag_definitions (
