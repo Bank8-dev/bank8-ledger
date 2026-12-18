@@ -250,6 +250,14 @@ pub fn routes(
             get(handlers::funding_places::get_funding_places),
         )
         .route(
+            "/v1/accounts/{id}/park-plan",
+            get(handlers::funding_places::get_park_plan),
+        )
+        .route(
+            "/v1/accounts/{id}/park",
+            post(handlers::funding_places::park),
+        )
+        .route(
             "/v1/accounts/{id}/transactions",
             get(handlers::accounts::get_account_transactions),
         )

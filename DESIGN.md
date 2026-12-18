@@ -428,6 +428,29 @@ The rules:
    own places; a service caller names the customer through the account and
    never learns another customer's accounts.
 
+**Money moves by yield: the two directions.** The same eligibility and the
+same rate rule drive both directions of one rule:
+
+- **A repayment is taken from where the money earns the least** (the lending
+  sweep, `least_yield_first`): the best-yielding money stays invested.
+- **Idle money is parked where it earns the most** (`most_yield_first`): a
+  spending account is kept near zero, and anything above the customer's buffer
+  is moved to the best-yielding place the customer owns.
+
+`GET /v1/accounts/{id}/funding-places` answers the places in the caller's
+order; `GET /v1/accounts/{id}/park-plan?keep=` answers WHERE idle money would
+be parked and HOW MUCH is idle (the excess over `keep`), best yield first;
+`POST /v1/accounts/{id}/park?keep=` makes that move. The park move is one
+`WITHDRAWAL` leg posted through the ordinary posting engine, so idempotency,
+double-entry and the account modules all apply - the park is a posting like
+any other, and the caller holds `bank8:ledger:postings:write`.
+
+The buffer (`keep`) is the caller's choice, never the ledger's: the ledger
+answers the arithmetic and the rates. A place that earns nothing (rate
+unknown or stale) is not a good rate and is left out, exactly as it is not a
+cheap rate for a top-up. A locked deposit is never a parking place for the
+same reason it is never a repayment source.
+
 Internal (proxy-back, M2M bearer + env cross-check):
 
 | Endpoint | Caller | Contract |

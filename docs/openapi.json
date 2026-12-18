@@ -1005,6 +1005,105 @@
         ]
       }
     },
+    "/v1/accounts/{id}/park": {
+      "post": {
+        "tags": [
+          "ledger"
+        ],
+        "summary": "`POST /v1/accounts/{id}/park` - move idle money to the best-yielding place.",
+        "description": "One leg, posted through the ordinary posting engine as a WITHDRAWAL from\nthe account to the best-yielding eligible place (the same engine a top-up\nand a repayment use, so idempotency, double-entry and the account modules\nall apply). `?keep=` is the buffer to leave behind; the excess is parked.\nThe caller holds the posting scope: a park is a posting like any other.",
+        "operationId": "park",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Account ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The parked amount and the posting, when one was made",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ParkResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing bank8:ledger:postings:write scope"
+          },
+          "404": {
+            "description": "Account not found"
+          }
+        },
+        "security": [
+          {
+            "bank8:ledger:postings:write": []
+          }
+        ]
+      }
+    },
+    "/v1/accounts/{id}/park-plan": {
+      "get": {
+        "tags": [
+          "ledger"
+        ],
+        "summary": "`GET /v1/accounts/{id}/park-plan` - where idle money would be parked, best\nyield first.",
+        "description": "A read only: the plan is the pure `funding_places::rank_parking` /\n`plan_parking` applied to the customer's own places. `?keep=` is the buffer\nthe caller wants left in the account; anything above it is idle money. The\nledger never chooses the buffer or the order.",
+        "operationId": "get_park_plan",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Account ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "keep",
+            "in": "query",
+            "description": "The buffer to leave in the account",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The parking plan",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ParkPlanResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing bank8:ledger:balances:read scope"
+          },
+          "404": {
+            "description": "Account not found"
+          }
+        },
+        "security": [
+          {
+            "bank8:ledger:balances:read": []
+          }
+        ]
+      }
+    },
     "/v1/accounts/{id}/schedule-tags": {
       "post": {
         "tags": [
@@ -8963,6 +9062,113 @@
             "format": "uuid"
           },
           "value": {}
+        }
+      },
+      "ParkPlanQuery": {
+        "type": "object",
+        "properties": {
+          "keep": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The buffer to leave in the account. Anything above it is idle money\nand is what would be parked. Omitted means park everything."
+          },
+          "max_rate_age_hours": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How old a confirmed rate may be, in hours, before a place is left out\nas unknown."
+          }
+        }
+      },
+      "ParkPlanResponse": {
+        "type": "object",
+        "description": "The parking plan for one account: what stays and where the excess goes.",
+        "required": [
+          "account_id",
+          "denomination",
+          "keep",
+          "amount"
+        ],
+        "properties": {
+          "account_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The account the idle money sits in."
+          },
+          "amount": {
+            "type": "string",
+            "description": "How much is moved to the destination."
+          },
+          "denomination": {
+            "type": "string"
+          },
+          "destination_account_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The best-yielding place the excess is parked in, when there is one."
+          },
+          "destination_rate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The place's effective rate, when a destination was chosen."
+          },
+          "destination_rate_confirmed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "The place's rate confirmation time."
+          },
+          "keep": {
+            "type": "string",
+            "description": "The buffer left in the account."
+          }
+        }
+      },
+      "ParkResponse": {
+        "type": "object",
+        "description": "The park answer: what was parked, where, and the posting that moved it.",
+        "required": [
+          "account_id",
+          "denom",
+          "parked"
+        ],
+        "properties": {
+          "account_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "denom": {
+            "type": "string"
+          },
+          "destination_account_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "parked": {
+            "type": "string",
+            "description": "How much was moved (zero when there was nothing idle to park)."
+          },
+          "posting_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
         }
       },
       "PaymentDeviceResponse": {

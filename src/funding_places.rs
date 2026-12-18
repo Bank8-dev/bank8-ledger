@@ -238,6 +238,62 @@ pub fn rank_repayment(
     eligible
 }
 
+/// One leg of a PARKING move: what to keep in the target account and what to
+/// move to the best-yielding place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParkLeg {
+    /// The account the money is moved to (the best-yielding eligible place).
+    pub account_id: Uuid,
+    /// How much the target keeps (a buffer, or zero when the target keeps none).
+    pub keep: Decimal,
+    /// How much is moved out of the target into the place.
+    pub amount: Decimal,
+}
+
+/// The places that may receive parked money, best yield first.
+///
+/// The SAME eligibility as a top-up (a term deposit cannot be drawn at a
+/// moment's notice, an unknown rate is not a good rate, the same denomination
+/// and a positive balance), but the parking direction wants the BEST rate
+/// first - the exact mirror of `rank_repayment`, which wants the least first.
+/// The target account itself is never a place to park into.
+pub fn rank_parking(
+    places: &[FundingPlace],
+    target_account: Uuid,
+    denomination: &str,
+    max_rate_age: Duration,
+    now: DateTime<Utc>,
+) -> Vec<FundingPlace> {
+    let mut eligible: Vec<FundingPlace> = places
+        .iter()
+        .filter(|p| eligibility(p, target_account, denomination, max_rate_age, now).is_ok())
+        .cloned()
+        .collect();
+    // Best yield first: the money sits where it earns the most.
+    eligible.sort_by_key(|p| std::cmp::Reverse(p.rate.unwrap_or(Decimal::ZERO)));
+    eligible
+}
+
+/// Plan a parking move: what the target should keep and where the excess goes.
+///
+/// `keep` is the buffer the caller wants left in the target account; anything
+/// above it is idle money. The excess is parked in the best-yielding eligible
+/// place, one leg to the first place that can take it all (the best rate gets
+/// the money). No eligible place, or an excess of zero, means no leg: the
+/// caller decides, never this function.
+pub fn plan_parking(ranked: &[FundingPlace], available: Decimal, keep: Decimal) -> Option<ParkLeg> {
+    let excess = available - keep;
+    if excess <= Decimal::ZERO {
+        return None;
+    }
+    let best = ranked.first()?;
+    Some(ParkLeg {
+        account_id: best.account_id,
+        keep: keep.max(Decimal::ZERO),
+        amount: excess,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,6 +319,68 @@ mod tests {
     }
 
     const NOW_AGE: i64 = 24;
+
+    #[test]
+    fn parking_picks_the_best_yield_first() {
+        let places = vec![
+            place(2, 100, rate(0.04), false),
+            place(3, 100, rate(0.01), false),
+            place(4, 100, rate(0.025), false),
+        ];
+        let ranked = rank_parking(
+            &places,
+            Uuid::from_u128(1),
+            "CAD",
+            Duration::hours(NOW_AGE),
+            Utc::now(),
+        );
+        assert_eq!(
+            ranked.iter().map(|p| p.account_id).collect::<Vec<_>>(),
+            vec![Uuid::from_u128(2), Uuid::from_u128(4), Uuid::from_u128(3)]
+        );
+    }
+
+    #[test]
+    fn parking_keeps_the_target_out_and_a_locked_place_out() {
+        let places = vec![
+            place(1, 100, rate(0.04), false), // the target itself
+            place(3, 100, rate(0.30), true),  // a term deposit: locked
+            place(4, 50, rate(0.02), false),
+        ];
+        let ranked = rank_parking(
+            &places,
+            Uuid::from_u128(1),
+            "CAD",
+            Duration::hours(NOW_AGE),
+            Utc::now(),
+        );
+        assert_eq!(
+            ranked.iter().map(|p| p.account_id).collect::<Vec<_>>(),
+            vec![Uuid::from_u128(4)]
+        );
+    }
+
+    #[test]
+    fn parking_moves_the_excess_and_keeps_the_buffer() {
+        let places = vec![place(2, 100, rate(0.04), false)];
+        let ranked = rank_parking(
+            &places,
+            Uuid::from_u128(1),
+            "CAD",
+            Duration::hours(NOW_AGE),
+            Utc::now(),
+        );
+        // 100 available, keep 25 -> park 75 in the best place.
+        let leg = plan_parking(&ranked, d(100), d(25)).expect("a parking leg");
+        assert_eq!(leg.account_id, Uuid::from_u128(2));
+        assert_eq!(leg.amount, d(75));
+        assert_eq!(leg.keep, d(25));
+        // Nothing idle: no leg.
+        assert!(plan_parking(&ranked, d(25), d(25)).is_none());
+        assert!(plan_parking(&ranked, d(10), d(25)).is_none());
+        // No place to park into: no leg.
+        assert!(plan_parking(&[], d(100), d(25)).is_none());
+    }
 
     fn ranked(places: &[FundingPlace], order: FundingOrder) -> Vec<FundingPlace> {
         rank(
