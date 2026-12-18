@@ -49,7 +49,7 @@ pub async fn get_admin_ui(
     // definitions carry no data; the scope-mirror set permits read actions
     // per-scope, and platform/org/env admin scopes ride the same live-scope
     // evaluation (the platform set permits them for read actions too).
-    let a = crate::auth::verify_token(&state.config, &headers).await?;
+    let a = crate::auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -154,7 +154,7 @@ pub async fn submit_product_form(
     use crate::auth;
     use crate::handlers::set_tenant_context;
     use sqlx::Row;
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -271,7 +271,7 @@ pub async fn submit_product_edit(
 ) -> Result<Json<AdminUiResponse>, (axum::http::StatusCode, String)> {
     use crate::auth;
     use crate::handlers::set_tenant_context;
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -345,7 +345,7 @@ pub async fn submit_product_version(
 ) -> Result<Json<AdminUiResponse>, (axum::http::StatusCode, String)> {
     use crate::auth;
     use crate::handlers::set_tenant_context;
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -448,7 +448,7 @@ pub async fn submit_account_form(
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<AdminUiResponse>, (axum::http::StatusCode, String)> {
     use crate::handlers::set_tenant_context;
-    let a = crate::auth::verify_token(&state.config, &headers).await?;
+    let a = crate::auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -521,7 +521,7 @@ pub async fn submit_account_edit(
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<AdminUiResponse>, (axum::http::StatusCode, String)> {
     use crate::handlers::set_tenant_context;
-    let a = crate::auth::verify_token(&state.config, &headers).await?;
+    let a = crate::auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -591,7 +591,7 @@ pub async fn submit_posting_form(
 ) -> Result<Json<AdminPostingAck>, (axum::http::StatusCode, String)> {
     // create_posting re-checks the scope; the pre-check here surfaces auth
     // failures before field validation for cleaner admin error messages.
-    let _a = crate::auth::verify_token(&state.config, &headers).await?;
+    let _a = crate::auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &_a,
@@ -657,7 +657,7 @@ pub async fn submit_parameter_form(
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<AdminUiResponse>, (axum::http::StatusCode, String)> {
     use crate::handlers::set_tenant_context;
-    let a = crate::auth::verify_token(&state.config, &headers).await?;
+    let a = crate::auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -718,7 +718,7 @@ pub async fn submit_restriction_form(
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<AdminUiResponse>, (axum::http::StatusCode, String)> {
     use crate::handlers::set_tenant_context;
-    let a = crate::auth::verify_token(&state.config, &headers).await?;
+    let a = crate::auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -784,7 +784,7 @@ pub async fn submit_flag_form(
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<AdminUiResponse>, (axum::http::StatusCode, String)> {
     use crate::handlers::set_tenant_context;
-    let a = crate::auth::verify_token(&state.config, &headers).await?;
+    let a = crate::auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -846,7 +846,7 @@ pub async fn discard_dlq_entry(
     Path(id): Path<uuid::Uuid>,
 ) -> Result<Json<AdminUiResponse>, (axum::http::StatusCode, String)> {
     use crate::handlers::{err_db, set_tenant_context};
-    let a = crate::auth::verify_token(&state.config, &headers).await?;
+    let a = crate::auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -910,7 +910,7 @@ pub async fn admin_reconcile_summary(
     headers: HeaderMap,
 ) -> Result<Json<AdminReconcileSummary>, (axum::http::StatusCode, String)> {
     use crate::handlers::set_tenant_context;
-    let a = crate::auth::verify_token(&state.config, &headers).await?;
+    let a = crate::auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -970,7 +970,7 @@ pub async fn admin_balances(
     headers: HeaderMap,
 ) -> Result<Json<AdminDataRows>, (axum::http::StatusCode, String)> {
     use crate::handlers::set_tenant_context;
-    let a = crate::auth::verify_token(&state.config, &headers).await?;
+    let a = crate::auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -1050,7 +1050,7 @@ pub async fn admin_settings(
     // Step 5 - Shield decides (principles §5.2, policy design §4.3). The
     // scope-mirror set permits this read action per-scope; platform-admin /
     // org-admin / env-admin scopes carry read permits the same way.
-    let _a = crate::auth::verify_token(&state.config, &headers).await?;
+    let _a = crate::auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &_a,
@@ -1083,7 +1083,7 @@ pub async fn admin_statements(
     headers: HeaderMap,
 ) -> Result<Json<AdminDataRows>, (axum::http::StatusCode, String)> {
     use crate::handlers::set_tenant_context;
-    let a = crate::auth::verify_token(&state.config, &headers).await?;
+    let a = crate::auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,

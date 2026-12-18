@@ -66,7 +66,7 @@ pub async fn list_processing_groups(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<ProcessingGroupResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -118,7 +118,7 @@ pub async fn upsert_processing_group(
     headers: HeaderMap,
     Json(req): Json<UpsertProcessingGroupRequest>,
 ) -> Result<Json<ProcessingGroupResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -215,7 +215,7 @@ pub async fn pause_processing_group(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<ProcessingGroupResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -239,7 +239,7 @@ pub async fn resume_processing_group(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<ProcessingGroupResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,

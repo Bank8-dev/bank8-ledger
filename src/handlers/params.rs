@@ -76,7 +76,7 @@ pub async fn create_parameter(
     headers: HeaderMap,
     Json(req): Json<CreateParameterRequest>,
 ) -> Result<Json<ParameterResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -124,7 +124,7 @@ pub async fn list_parameters(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<ParameterResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -196,7 +196,7 @@ pub async fn create_parameter_value(
     headers: HeaderMap,
     Json(req): Json<CreateParameterValueRequest>,
 ) -> Result<Json<ParameterValueResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -247,7 +247,7 @@ pub async fn list_parameter_values(
     headers: HeaderMap,
     Query(q): Query<ListParamValuesQuery>,
 ) -> Result<Json<Vec<ParameterValueResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -296,7 +296,7 @@ pub async fn view_effective_parameter(
     headers: HeaderMap,
     Query(q): Query<ViewEffectiveQuery>,
 ) -> Result<Json<ParameterValueResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -513,7 +513,7 @@ pub async fn create_hierarchy_node(
     headers: HeaderMap,
     Json(req): Json<CreateHierarchyNodeRequest>,
 ) -> Result<Json<HierarchyNodeResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -581,7 +581,7 @@ pub async fn list_hierarchy_nodes(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<HierarchyNodeResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,

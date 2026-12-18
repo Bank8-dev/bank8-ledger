@@ -68,7 +68,7 @@ pub async fn create_adjustment(
     headers: HeaderMap,
     Json(req): Json<CreateAdjustmentRequest>,
 ) -> Result<Json<AdjustmentResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -156,7 +156,7 @@ pub async fn list_adjustments(
     headers: HeaderMap,
     Query(q): Query<ListAdjustmentsQuery>,
 ) -> Result<Json<Vec<AdjustmentResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -210,7 +210,7 @@ pub async fn get_adjustment(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<AdjustmentResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -259,7 +259,7 @@ pub async fn bulk_retry_adjustments(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<JsonValue>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -318,7 +318,7 @@ pub async fn list_post_posting_failures(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<JsonValue>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -377,7 +377,7 @@ pub async fn republish_post_posting_failure(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<JsonValue>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,

@@ -61,7 +61,7 @@ pub async fn create_flag_definition(
     headers: HeaderMap,
     Json(req): Json<CreateFlagDefinitionRequest>,
 ) -> Result<Json<FlagDefinitionResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -113,7 +113,7 @@ pub async fn list_flag_definitions(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<FlagDefinitionResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -189,7 +189,7 @@ pub async fn create_flag(
     headers: HeaderMap,
     Json(req): Json<CreateFlagRequest>,
 ) -> Result<Json<FlagResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -246,7 +246,7 @@ pub async fn list_flags(
     headers: HeaderMap,
     Query(q): Query<ListFlagsQuery>,
 ) -> Result<Json<Vec<FlagResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,

@@ -67,7 +67,7 @@ pub async fn create_calendar_event(
             "event_type must be HOLIDAY, WEEKEND, ROLL or PAUSE".into(),
         ));
     }
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -122,7 +122,7 @@ pub async fn list_calendar_events(
     headers: HeaderMap,
     Path(calendar_id): Path<Uuid>,
 ) -> Result<Json<Vec<CalendarEventResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -204,7 +204,7 @@ pub async fn create_calendar_period(
             "end_date must be on or after start_date".into(),
         ));
     }
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -254,7 +254,7 @@ pub async fn list_calendar_periods(
     headers: HeaderMap,
     Path(calendar_id): Path<Uuid>,
 ) -> Result<Json<Vec<CalendarPeriodResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -316,7 +316,7 @@ pub async fn get_bookkeeping_date(
     Path(date): Path<chrono::NaiveDate>,
     Query(q): Query<BookkeepingDateQuery>,
 ) -> Result<Json<BookkeepingDateResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -387,7 +387,7 @@ pub async fn upsert_bookkeeping_date(
     Path(date): Path<chrono::NaiveDate>,
     Json(req): Json<UpsertBookkeepingDateRequest>,
 ) -> Result<Json<BookkeepingDateResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,

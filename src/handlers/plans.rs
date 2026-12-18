@@ -64,7 +64,7 @@ pub async fn create_plan(
     headers: HeaderMap,
     Json(req): Json<CreatePlanRequest>,
 ) -> Result<Json<PlanResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -130,7 +130,7 @@ pub async fn list_plans(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<PlanResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -181,7 +181,7 @@ pub async fn get_plan(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<PlanResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -237,7 +237,7 @@ pub async fn migrate_plan(
     Path(plan_id): Path<Uuid>,
     Json(req): Json<MigratePlanRequest>,
 ) -> Result<Json<JsonValue>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -332,7 +332,7 @@ pub async fn list_plan_assocs(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<PlanAssocResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -379,7 +379,7 @@ pub async fn create_plan_assoc(
     headers: HeaderMap,
     Json(req): Json<CreatePlanAssocRequest>,
 ) -> Result<Json<PlanAssocResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,

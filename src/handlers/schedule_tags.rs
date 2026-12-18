@@ -59,7 +59,7 @@ pub async fn create_schedule_tag(
     headers: HeaderMap,
     Json(req): Json<CreateScheduleTagRequest>,
 ) -> Result<Json<ScheduleTagResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -119,7 +119,7 @@ pub async fn list_schedule_tags(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<ScheduleTagResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -174,7 +174,7 @@ pub async fn associate_schedule_tag(
     Path(tag_id): Path<Uuid>,
     Json(req): Json<AssociateScheduleTagRequest>,
 ) -> Result<Json<JsonValue>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -237,7 +237,7 @@ pub async fn upsert_account_schedule_tag(
     Path(account_id): Path<Uuid>,
     Json(req): Json<UpsertAccountScheduleTagRequest>,
 ) -> Result<Json<AccountScheduleTagResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -288,7 +288,7 @@ pub async fn list_account_schedule_tags(
     headers: HeaderMap,
     Query(q): Query<AccountScheduleTagListQuery>,
 ) -> Result<Json<Vec<AccountScheduleTagResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,

@@ -81,7 +81,7 @@ pub async fn balances_v2_live(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<BalanceV2Response>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -170,7 +170,7 @@ pub async fn balances_v2_series(
     headers: HeaderMap,
     Query(q): Query<BalanceSeriesQuery>,
 ) -> Result<Json<Vec<serde_json::Value>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,

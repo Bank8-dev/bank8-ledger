@@ -56,7 +56,7 @@ pub async fn list_account_attributes(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Vec<AccountAttributeResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -108,7 +108,7 @@ pub async fn upsert_account_attribute(
     Path(id): Path<Uuid>,
     Json(req): Json<UpsertAccountAttributeRequest>,
 ) -> Result<Json<AccountAttributeResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -186,7 +186,7 @@ pub async fn attach_payment_device(
     Path(id): Path<Uuid>,
     Json(req): Json<AttachPaymentDeviceRequest>,
 ) -> Result<Json<PaymentDeviceResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -245,7 +245,7 @@ pub async fn list_payment_devices(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Vec<PaymentDeviceResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,

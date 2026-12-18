@@ -59,7 +59,7 @@ pub async fn create_internal_account(
     headers: HeaderMap,
     Json(req): Json<CreateInternalAccountRequest>,
 ) -> Result<Json<InternalAccountResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -142,7 +142,7 @@ pub async fn list_internal_accounts(
     headers: HeaderMap,
     Query(q): Query<ListInternalAccountsQuery>,
 ) -> Result<Json<Vec<InternalAccountResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -206,7 +206,7 @@ pub async fn get_internal_account(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<InternalAccountResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,

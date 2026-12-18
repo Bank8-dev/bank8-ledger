@@ -124,7 +124,7 @@ pub async fn get_business_date(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<BusinessDateResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -180,7 +180,7 @@ pub async fn close_business_date(
     headers: HeaderMap,
     Json(req): Json<CloseBusinessDateRequest>,
 ) -> Result<Json<EodCloseResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -322,7 +322,7 @@ pub async fn account_balance_history(
     Path(account_id): Path<Uuid>,
     Query(q): Query<BalanceHistoryQuery>,
 ) -> Result<Json<Vec<BalanceSnapshotResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,

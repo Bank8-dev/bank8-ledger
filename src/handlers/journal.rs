@@ -118,7 +118,7 @@ pub async fn list_journal_events(
     headers: HeaderMap,
     Query(q): Query<ListJournalQuery>,
 ) -> Result<Json<Vec<JournalEventResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -182,7 +182,7 @@ pub async fn get_journal_event(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<JournalEventResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -234,7 +234,7 @@ pub async fn replay_journal_event(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<JsonValue>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,

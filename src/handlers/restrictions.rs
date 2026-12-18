@@ -50,7 +50,7 @@ pub async fn create_restriction_definition(
     headers: HeaderMap,
     Json(req): Json<CreateRestrictionDefinitionRequest>,
 ) -> Result<Json<RestrictionDefinitionResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -101,7 +101,7 @@ pub async fn list_restriction_definitions(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<RestrictionDefinitionResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -165,7 +165,7 @@ pub async fn create_restriction_set(
     headers: HeaderMap,
     Json(req): Json<CreateRestrictionSetRequest>,
 ) -> Result<Json<RestrictionSetResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -221,7 +221,7 @@ pub async fn list_restriction_sets(
     headers: HeaderMap,
     Query(q): Query<ListRestrictionSetsQuery>,
 ) -> Result<Json<Vec<RestrictionSetResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,

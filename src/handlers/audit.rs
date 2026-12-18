@@ -56,7 +56,7 @@ pub async fn list_audit_events(
     headers: HeaderMap,
     Query(q): Query<ListAuditQuery>,
 ) -> Result<Json<Vec<AuditEventResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -112,7 +112,7 @@ pub async fn list_action_logs(
     headers: HeaderMap,
     Query(q): Query<ActionLogQuery>,
 ) -> Result<Json<Vec<AuditEventResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -214,7 +214,7 @@ pub async fn list_equity_distributions(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,

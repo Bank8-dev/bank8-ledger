@@ -64,7 +64,7 @@ pub async fn create_product(
     headers: HeaderMap,
     Json(req): Json<CreateProductRequest>,
 ) -> Result<Json<ProductResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -156,7 +156,7 @@ pub async fn list_products(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<ProductResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -204,7 +204,7 @@ pub async fn get_product(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<ProductResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -249,7 +249,7 @@ pub async fn update_product(
     Path(id): Path<Uuid>,
     Json(req): Json<UpdateProductRequest>,
 ) -> Result<Json<ProductResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -327,7 +327,7 @@ pub async fn activate_product(
     // `products:publish` is the design §6 activation scope; callers holding
     // the broader `products:write` admin scope are also accepted (the scope
     // is nested in the ledger admin role).
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -403,7 +403,7 @@ pub async fn create_product_version(
     Path(product_id): Path<Uuid>,
     Json(req): Json<CreateProductVersionRequest>,
 ) -> Result<Json<ProductVersionResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -461,7 +461,7 @@ pub async fn list_product_versions(
     headers: HeaderMap,
     Path(product_id): Path<Uuid>,
 ) -> Result<Json<Vec<ProductVersionResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,

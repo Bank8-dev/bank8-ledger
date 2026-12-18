@@ -71,7 +71,7 @@ pub async fn create_schedule(
     headers: HeaderMap,
     Json(req): Json<CreateScheduleRequest>,
 ) -> Result<Json<ScheduleResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -160,7 +160,7 @@ pub async fn list_schedules(
     headers: HeaderMap,
     Query(q): Query<ListSchedulesQuery>,
 ) -> Result<Json<Vec<ScheduleResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -202,7 +202,7 @@ pub async fn get_schedule(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<ScheduleResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -239,7 +239,7 @@ pub async fn list_account_schedules(
     headers: HeaderMap,
     Path(account_id): Path<Uuid>,
 ) -> Result<Json<Vec<ScheduleResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -294,7 +294,7 @@ pub async fn list_jobs(
     headers: HeaderMap,
     Query(q): Query<ListJobsQuery>,
 ) -> Result<Json<Vec<JobResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -344,7 +344,7 @@ pub async fn get_job(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<JobResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -381,7 +381,7 @@ pub async fn retry_job(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<JobResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -429,7 +429,7 @@ pub async fn batch_republish_jobs(
     headers: HeaderMap,
     Json(req): Json<BatchRepublishRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -1828,7 +1828,7 @@ pub async fn create_calendar(
     headers: HeaderMap,
     Json(req): Json<CreateCalendarRequest>,
 ) -> Result<Json<CalendarResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -1887,7 +1887,7 @@ pub async fn list_calendars(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<CalendarResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,

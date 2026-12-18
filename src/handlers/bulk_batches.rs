@@ -72,7 +72,7 @@ pub async fn create_bulk_batch(
             "kind must be 'migration' or 'account_update'".into(),
         ));
     }
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -157,7 +157,7 @@ pub async fn list_bulk_batches(
     headers: HeaderMap,
     Query(q): Query<ListBulkQuery>,
 ) -> Result<Json<Vec<BulkBatchResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -224,7 +224,7 @@ pub async fn bulk_retry_batch(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<JsonValue>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,

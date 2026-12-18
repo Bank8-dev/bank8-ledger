@@ -37,7 +37,7 @@ pub async fn list_streams(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<JsonValue>, (StatusCode, String)> {
-    let _a = auth::verify_token(&state.config, &headers).await?;
+    let _a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &_a,

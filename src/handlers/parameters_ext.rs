@@ -49,7 +49,7 @@ pub async fn get_derived_parameters(
         StatusCode::BAD_REQUEST,
         "account_id query parameter required".into(),
     ))?;
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -163,7 +163,7 @@ pub async fn upsert_global_parameter(
     headers: HeaderMap,
     Json(req): Json<UpsertGlobalParameterRequest>,
 ) -> Result<Json<GlobalParameterResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -214,7 +214,7 @@ pub async fn list_global_parameters(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<GlobalParameterResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -263,7 +263,7 @@ pub async fn get_global_parameter(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<GlobalParameterResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,

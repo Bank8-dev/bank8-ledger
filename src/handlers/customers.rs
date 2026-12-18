@@ -90,7 +90,7 @@ pub async fn create_customer(
     headers: HeaderMap,
     Json(req): Json<CreateCustomerRequest>,
 ) -> Result<Json<CustomerResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -264,7 +264,7 @@ pub async fn list_customers(
     headers: HeaderMap,
     axum::extract::Query(q): axum::extract::Query<ListCustomersQuery>,
 ) -> Result<Json<Vec<CustomerResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -416,7 +416,7 @@ pub async fn get_customer(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<CustomerResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -561,7 +561,7 @@ pub async fn link_auth(
     Path(id): Path<Uuid>,
     Json(req): Json<LinkAuthRequest>,
 ) -> Result<Json<CustomerResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -659,7 +659,7 @@ pub async fn update_customer(
     Path(id): Path<Uuid>,
     Json(req): Json<UpdateCustomerRequest>,
 ) -> Result<Json<CustomerResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,

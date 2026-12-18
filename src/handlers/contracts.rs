@@ -64,7 +64,7 @@ pub async fn create_supervisor_contract(
     headers: HeaderMap,
     Json(req): Json<CreateSupervisorContractRequest>,
 ) -> Result<Json<SupervisorContractResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -125,7 +125,7 @@ pub async fn list_supervisor_contracts(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<SupervisorContractResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -175,7 +175,7 @@ pub async fn get_supervisor_contract(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<SupervisorContractResponse>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -334,7 +334,7 @@ pub async fn simulate_contract(
     Query(teq): Query<TargetEnvQuery>,
     Json(req): Json<SimulateContractRequest>,
 ) -> Result<Json<JsonValue>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -439,7 +439,7 @@ pub async fn list_contract_modules(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<ContractModuleResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -536,7 +536,7 @@ pub async fn list_contract_events(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<crate::handlers::audit::AuditEventResponse>>, (StatusCode, String)> {
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,
