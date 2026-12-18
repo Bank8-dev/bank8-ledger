@@ -50,6 +50,11 @@ pub struct FundingPlacesQuery {
     /// what it holds).
     #[serde(default)]
     pub shortfall: Option<Decimal>,
+    /// Whether the account being funded may itself be a source (a repayment
+    /// of its own line): the repayment account is one of the customer's
+    /// places. Default false: a top-up of an account does not draw from it.
+    #[serde(default)]
+    pub include_target: bool,
 }
 
 /// One place, as the API returns it.
@@ -302,13 +307,27 @@ pub async fn get_funding_places(
     }
     conn.commit().await.map_err(err_db)?;
 
-    let ranked: Vec<FundingPlace> = match order {
-        Some(o) => funding_places::rank(&places, id, &denomination, o, max_age, now),
-        // No order asked: the places as read, with the ineligible left out.
-        None => places
-            .into_iter()
-            .filter(|p| funding_places::eligibility(p, id, &denomination, max_age, now).is_ok())
-            .collect(),
+    let ranked: Vec<FundingPlace> = if q.include_target {
+        // A repayment: the account being repaid from IS a source, so the
+        // target exclusion is off and the order still applies.
+        match order {
+            Some(o) => funding_places::rank_repayment(&places, &denomination, o, max_age, now),
+            None => places
+                .into_iter()
+                .filter(|p| {
+                    funding_places::repayment_eligibility(p, &denomination, max_age, now).is_ok()
+                })
+                .collect(),
+        }
+    } else {
+        match order {
+            Some(o) => funding_places::rank(&places, id, &denomination, o, max_age, now),
+            // No order asked: the places as read, with the ineligible left out.
+            None => places
+                .into_iter()
+                .filter(|p| funding_places::eligibility(p, id, &denomination, max_age, now).is_ok())
+                .collect(),
+        }
     };
 
     let legs = match q.shortfall {

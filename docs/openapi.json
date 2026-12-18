@@ -855,6 +855,15 @@
                 "null"
               ]
             }
+          },
+          {
+            "name": "include_target",
+            "in": "path",
+            "description": "Whether the account being funded may itself be a source (a repayment\nof its own line): the repayment account is one of the customer's\nplaces. Default false: a top-up of an account does not draw from it.",
+            "required": true,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -8279,6 +8288,10 @@
       "FundingPlacesQuery": {
         "type": "object",
         "properties": {
+          "include_target": {
+            "type": "boolean",
+            "description": "Whether the account being funded may itself be a source (a repayment\nof its own line): the repayment account is one of the customer's\nplaces. Default false: a top-up of an account does not draw from it."
+          },
           "max_rate_age_hours": {
             "type": [
               "integer",

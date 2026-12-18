@@ -186,6 +186,58 @@ pub fn plan_total(legs: &[TopUpLeg]) -> Decimal {
     legs.iter().map(|l| l.amount).sum()
 }
 
+/// Whether a place may be a REPAYMENT source of the target account.
+///
+/// Same rules as [`eligibility`], except that the target account itself IS a
+/// source: a repayment moves the customer's money from their own places into
+/// the line's funding account, and the account they chose to be repaid from
+/// is one of them. The rate and withdrawability rules are unchanged.
+pub fn repayment_eligibility(
+    place: &FundingPlace,
+    denomination: &str,
+    max_rate_age: Duration,
+    now: DateTime<Utc>,
+) -> Result<(), Ineligible> {
+    if !place.denomination.eq_ignore_ascii_case(denomination) {
+        return Err(Ineligible::Denomination);
+    }
+    if place.available <= Decimal::ZERO {
+        return Err(Ineligible::Empty);
+    }
+    if !place.withdrawable {
+        return Err(Ineligible::Locked);
+    }
+    match (place.rate, place.rate_confirmed_at) {
+        (Some(_), Some(confirmed)) if now.signed_duration_since(confirmed) <= max_rate_age => {
+            Ok(())
+        }
+        _ => Err(Ineligible::RateUnknown),
+    }
+}
+
+/// The repayment places, in the requested order (least yield first means the
+/// money that earns least pays first).
+pub fn rank_repayment(
+    places: &[FundingPlace],
+    denomination: &str,
+    order: FundingOrder,
+    max_rate_age: Duration,
+    now: DateTime<Utc>,
+) -> Vec<FundingPlace> {
+    let mut eligible: Vec<FundingPlace> = places
+        .iter()
+        .filter(|p| repayment_eligibility(p, denomination, max_rate_age, now).is_ok())
+        .cloned()
+        .collect();
+    match order {
+        FundingOrder::LeastYieldFirst => eligible.sort_by_key(|p| p.rate.unwrap_or(Decimal::ZERO)),
+        FundingOrder::MostYieldFirst => {
+            eligible.sort_by_key(|p| std::cmp::Reverse(p.rate.unwrap_or(Decimal::ZERO)))
+        }
+    }
+    eligible
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -410,5 +462,101 @@ mod tests {
         );
         assert_eq!(FundingOrder::parse(""), None);
         assert_eq!(FundingOrder::parse("cheapest"), None);
+    }
+
+    // ── The repayment places (BRD-18) ────────────────────────────────────
+
+    #[test]
+    fn the_repayment_account_itself_is_a_repayment_source() {
+        // A repayment moves money from a customer's own places into the
+        // line's funding account, and the account they chose to be repaid
+        // from is one of them - unlike a top-up, which never draws from the
+        // account it is funding.
+        let target = place(1, 100, rate(0.02), false);
+        assert_eq!(
+            eligibility(
+                &target,
+                Uuid::from_u128(1),
+                "CAD",
+                Duration::hours(NOW_AGE),
+                Utc::now()
+            ),
+            Err(Ineligible::Target),
+            "a top-up excludes the account it funds"
+        );
+        assert!(
+            repayment_eligibility(&target, "CAD", Duration::hours(NOW_AGE), Utc::now()).is_ok(),
+            "a repayment may draw from the repayment account itself"
+        );
+    }
+
+    #[test]
+    fn repayment_places_are_ranked_lowest_yield_first() {
+        // The owner's ruling: a repayment is taken from where the money earns
+        // the least, so the best-yielding money stays invested.
+        let places = vec![
+            place(1, 100, rate(0.04), false),
+            place(2, 100, rate(0.01), false),
+            place(3, 100, rate(0.025), false),
+        ];
+        let ranked_places = rank_repayment(
+            &places,
+            "CAD",
+            FundingOrder::LeastYieldFirst,
+            Duration::hours(NOW_AGE),
+            Utc::now(),
+        );
+        assert_eq!(
+            ranked_places
+                .iter()
+                .map(|p| p.account_id)
+                .collect::<Vec<_>>(),
+            vec![Uuid::from_u128(2), Uuid::from_u128(3), Uuid::from_u128(1)]
+        );
+    }
+
+    #[test]
+    fn a_repayment_skips_a_locked_or_stale_place() {
+        let places = vec![
+            place(1, 100, rate(0.30), true),
+            place(2, 100, None, false),
+            place(3, 100, rate(0.02), false),
+        ];
+        let ranked_places = rank_repayment(
+            &places,
+            "CAD",
+            FundingOrder::LeastYieldFirst,
+            Duration::hours(NOW_AGE),
+            Utc::now(),
+        );
+        assert_eq!(
+            ranked_places
+                .iter()
+                .map(|p| p.account_id)
+                .collect::<Vec<_>>(),
+            vec![Uuid::from_u128(3)]
+        );
+    }
+
+    #[test]
+    fn a_repayment_plan_takes_the_lowest_yield_place_first() {
+        let places = vec![
+            place(1, 30, rate(0.04), false),
+            place(2, 30, rate(0.01), false),
+        ];
+        let ranked_places = rank_repayment(
+            &places,
+            "CAD",
+            FundingOrder::LeastYieldFirst,
+            Duration::hours(NOW_AGE),
+            Utc::now(),
+        );
+        let legs = plan(&ranked_places, d(40));
+        assert_eq!(plan_total(&legs), d(40));
+        assert_eq!(
+            legs.first().map(|l| l.account_id),
+            Some(Uuid::from_u128(2)),
+            "the lowest-yielding place pays first"
+        );
     }
 }
