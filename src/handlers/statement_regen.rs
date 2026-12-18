@@ -86,7 +86,7 @@ pub async fn statement_regen_step(
             error: Some(format!("unknown step kind: {}", req.step_kind)),
         }));
     }
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     if !a.has_scope("sentin8:sys:steps:execute") {
         return Err((
             StatusCode::FORBIDDEN,

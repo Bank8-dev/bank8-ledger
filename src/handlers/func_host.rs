@@ -77,7 +77,7 @@ pub async fn func_host(
     // set: its live scope set carries `bank8:ledger:postings:write`, so the
     // mirror permit for this action allows it. token type never bypasses
     // policy (`token_tp` is context, not an exemption - principles §5.2a).
-    let a = auth::verify_token(&state.config, &headers).await?;
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require(
         &state.policy,
         &a,

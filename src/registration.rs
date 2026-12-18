@@ -111,6 +111,14 @@ const M2M_GRANTS: &[M2mGrant] = &[
         workload: "bank8-ledger-tls",
         scopes: &["sentin8:sys:instances:read"],
     },
+    // The platform Cron workload fires the ledger's internal schedule route
+    // with its certificate and no bearer; its grant carries the scope that
+    // route checks, the same pattern bank8-reporting uses for its
+    // filing-calendar due-check.
+    M2mGrant {
+        workload: "sentin8:cron",
+        scopes: &["bank8:ledger:schedules:write"],
+    },
 ];
 
 const ADMIN_SCOPES: &[AdminScope] = &[

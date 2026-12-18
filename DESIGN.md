@@ -492,10 +492,13 @@ sequenceDiagram
   header is present, the identity is the platform-workload certificate
   resolved from the TLS-injected `X-Sentin8-Client-Cert-*` headers
   (`auth::verify`). Every route a service caller reaches - postings,
-  holds, availability, accounts, funding places - uses that fallback, not
-  `verify_token` alone: the authorization switch and the credit engine
-  present a certificate and no token, so a bearer-only read would answer
-  401 on the path the money path depends on.
+  holds, availability, accounts, funding places, the internal schedule
+  route, the func-host proxy-back and the statement-regeneration step -
+  uses that fallback, not `verify_token` alone: the authorization switch,
+  the credit engine and Sentin8:Cron present a certificate and no token,
+  so a bearer-only check would answer 401 on the path the money path
+  depends on. Sentin8:Cron's workload is granted the internal schedule
+  scope (`bank8:ledger:schedules:write`) for the same reason.
 - **A service caller is not a customer holder**: `auth::is_customer_holder`
   answers false for `token_tp = m2m` (M2M token or workload certificate),
   which is the rule the credit engine already applies. `!holder:view-all`
