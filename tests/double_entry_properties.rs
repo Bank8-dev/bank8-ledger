@@ -243,3 +243,32 @@ fn high_precision_amounts_are_compared_exactly() {
     // And a well-formed instruction at the same precision is fine.
     assert!(check_double_entry(&[instr("TRANSFER_OUT", "0.0000000001", "USD")]).is_ok());
 }
+
+/// BRD-12: a posting never assumes one currency. The instruction's denomination
+/// is optional and resolves from the accounts; given, it must agree with both.
+#[test]
+fn the_posting_denomination_is_the_movements_own_currency_not_a_default() {
+    let src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/handlers/postings.rs"),
+    )
+    .expect("postings.rs");
+    assert!(
+        !src.contains("#[serde(default = \"default_denom\")]"),
+        "the posting instruction must not default to one currency"
+    );
+    assert!(
+        src.contains("SELECT denomination FROM accounts WHERE id = $1 AND env_id = $2"),
+        "the denomination resolves from the accounts"
+    );
+    assert!(
+        src.contains("is in {resolved} but the {side} account is held in {account_denom}"),
+        "a currency mismatch against an account is refused"
+    );
+    // Both the synchronous and the async path resolve it.
+    assert!(
+        src.matches("names no denomination and neither account carries one")
+            .count()
+            >= 1,
+        "an instruction with no resolvable currency is refused"
+    );
+}

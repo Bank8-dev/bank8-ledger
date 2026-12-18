@@ -39,16 +39,15 @@ pub struct PostingInstruction {
     #[serde(default = "default_address")]
     pub credit_address: String,
     pub amount: String,
-    #[serde(default = "default_denom")]
+    /// The currency the amount is in. Optional: omitted, it resolves from the
+    /// accounts the instruction moves between, so a posting never assumes one
+    /// currency. Present, it must agree with both accounts.
+    #[serde(default)]
     pub denomination: String,
     #[serde(default)]
     pub value_timestamp: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(default)]
     pub description: Option<String>,
-}
-
-fn default_denom() -> String {
-    "CAD".into()
 }
 
 fn default_address() -> String {
@@ -236,6 +235,70 @@ pub async fn create_posting(
     for instr in &req.instructions {
         let amount: Decimal = instr.amount.parse().unwrap();
         let value_ts = instr.value_timestamp.unwrap_or_else(chrono::Utc::now);
+
+        // The denomination is the movement's own currency, never a default.
+        // Omitted, it is the accounts' denomination (the debit account first,
+        // which is the one whose balance the instruction moves); the credit
+        // account's must agree. Given, it must agree with both accounts that
+        // state one - a posting in a currency an account is not held in would
+        // open a second balance beside the real one.
+        let debit_denom: Option<String> = sqlx::query_scalar(
+            r#"SELECT denomination FROM accounts WHERE id = $1 AND env_id = $2"#,
+        )
+        .bind(instr.debit_account)
+        .bind(a.env_id())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(err_db)?;
+        let credit_denom: Option<String> = sqlx::query_scalar(
+            r#"SELECT denomination FROM accounts WHERE id = $1 AND env_id = $2"#,
+        )
+        .bind(instr.credit_account)
+        .bind(a.env_id())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(err_db)?;
+        let requested = instr.denomination.trim();
+        let resolved = if requested.is_empty() {
+            debit_denom
+                .clone()
+                .or(credit_denom.clone())
+                .ok_or_else(|| {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        format!(
+                            "instruction {} names no denomination and neither account carries one",
+                            instr.instruction_type
+                        ),
+                    )
+                })?
+        } else {
+            requested.to_string()
+        };
+        for (side, account_denom) in [("debit", &debit_denom), ("credit", &credit_denom)] {
+            if let Some(account_denom) = account_denom {
+                if account_denom != &resolved {
+                    return Err((
+                        StatusCode::BAD_REQUEST,
+                        format!(
+                            "instruction {} is in {resolved} but the {side} account is held in {account_denom}",
+                            instr.instruction_type
+                        ),
+                    ));
+                }
+            }
+        }
+        let instr = &PostingInstruction {
+            instruction_type: instr.instruction_type.clone(),
+            debit_account: instr.debit_account,
+            credit_account: instr.credit_account,
+            debit_address: instr.debit_address.clone(),
+            credit_address: instr.credit_address.clone(),
+            amount: instr.amount.clone(),
+            denomination: resolved,
+            value_timestamp: instr.value_timestamp,
+            description: instr.description.clone(),
+        };
 
         // Posting-time module validation (§4.2.2 execution point 2). The
         // debit account's product drives the rules - withdrawal/deposit
@@ -603,9 +666,58 @@ pub async fn create_posting_async(
     .map_err(err_db)?;
     let posting_id: Uuid = row.get("id");
 
-    // Store instructions as pending.
+    // Store instructions as pending. The denomination is resolved from the
+    // accounts when the request omits it, and must agree with them when it
+    // names one - the same rule the synchronous path applies, so a pending
+    // instruction never carries an assumed currency.
     for instr in &req.instructions {
         let amount: Decimal = instr.amount.parse().unwrap_or(Decimal::ZERO);
+        let debit_denom: Option<String> = sqlx::query_scalar(
+            r#"SELECT denomination FROM accounts WHERE id = $1 AND env_id = $2"#,
+        )
+        .bind(instr.debit_account)
+        .bind(a.env_id())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(err_db)?;
+        let credit_denom: Option<String> = sqlx::query_scalar(
+            r#"SELECT denomination FROM accounts WHERE id = $1 AND env_id = $2"#,
+        )
+        .bind(instr.credit_account)
+        .bind(a.env_id())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(err_db)?;
+        let requested = instr.denomination.trim();
+        let resolved = if requested.is_empty() {
+            debit_denom
+                .clone()
+                .or(credit_denom.clone())
+                .ok_or_else(|| {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        format!(
+                            "instruction {} names no denomination and neither account carries one",
+                            instr.instruction_type
+                        ),
+                    )
+                })?
+        } else {
+            requested.to_string()
+        };
+        for (side, account_denom) in [("debit", &debit_denom), ("credit", &credit_denom)] {
+            if let Some(account_denom) = account_denom {
+                if account_denom != &resolved {
+                    return Err((
+                        StatusCode::BAD_REQUEST,
+                        format!(
+                            "instruction {} is in {resolved} but the {side} account is held in {account_denom}",
+                            instr.instruction_type
+                        ),
+                    ));
+                }
+            }
+        }
         sqlx::query(
             r#"INSERT INTO posting_instructions
                  (env_id, posting_id, instruction_type, debit_account, credit_account, amount, denomination, status)
@@ -613,7 +725,7 @@ pub async fn create_posting_async(
         )
         .bind(a.env_id()).bind(posting_id)
         .bind(&instr.instruction_type).bind(instr.debit_account).bind(instr.credit_account)
-        .bind(amount).bind(&instr.denomination)
+        .bind(amount).bind(&resolved)
         .execute(&mut *tx).await.map_err(err_db)?;
     }
 
