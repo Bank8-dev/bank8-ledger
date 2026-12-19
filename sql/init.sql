@@ -81,6 +81,22 @@ CREATE INDEX IF NOT EXISTS idx_ledger_accounts_customer ON ledger.accounts (cust
 CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_accounts_number
     ON ledger.accounts (env_id, account_number) WHERE account_number IS NOT NULL;
 
+-- One live internal account per (env, product type, denomination, nickname).
+--
+-- The internal-account seed is check-then-insert and is called from two places
+-- at once - the Bus consumer on `sentin8:sys:service:updated` and the
+-- `list_accounts` self-heal - so a fresh environment raced itself and created
+-- every plumbing account twice (672 rows where 336 are the seeded set). The
+-- create handler already answers a unique violation as "internal account
+-- nickname already exists"; there was simply no index behind it, so the
+-- conflict never fired and the seed's `ON CONFLICT DO NOTHING` had nothing to
+-- absorb. The index is the backstop that makes the seed idempotent under
+-- concurrency, and it is scoped to live internal rows so a customer account
+-- and a closed internal account are unaffected.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_internal_account_unique
+    ON ledger.accounts (env_id, product_type, denomination, nickname)
+    WHERE account_type = 'internal' AND deleted_at IS NULL AND nickname IS NOT NULL;
+
 -- Account-number allocation for one environment.
 --
 -- The number is unique PER ENV (`idx_ledger_accounts_number`), but the
