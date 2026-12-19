@@ -134,6 +134,12 @@ CREATE TABLE IF NOT EXISTS ledger.products (
 
 CREATE INDEX IF NOT EXISTS idx_ledger_products_env ON ledger.products (env_id);
 
+-- Additive column: `CREATE TABLE IF NOT EXISTS` above is a no-op on a database
+-- that already carries `ledger.products`, so the rate's confirmation time is
+-- also declared idempotently here. Safe on a fresh schema (the column already
+-- exists) and brings an existing one up to date.
+ALTER TABLE ledger.products ADD COLUMN IF NOT EXISTS rate_confirmed_at TIMESTAMPTZ;
+
 -- Bank8:Ledger postings table - posting instruction batches
 CREATE TABLE IF NOT EXISTS ledger.postings (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
