@@ -172,6 +172,24 @@ pub async fn set_staff_override_context(
     .map(|_| ())
 }
 
+/// Whether a caller may read internal counterparty accounts in the env it was
+/// authorised for.
+///
+/// Internal accounts carry no customer owner, so `accounts_select` admits them
+/// only to an M2M `holder:view-all` token or a request stamped with the §10.1
+/// staff override. A staff-realm admin token (the operator console, the CLI
+/// operator) is exactly that caller: its env resolution has already validated
+/// the role for the target env (see [`resolve_request_env`]), and without this
+/// stamp the internal-account handlers are refused by RLS.
+///
+/// The check is the ADMIN scope, never merely "a user token": a customer
+/// session also carries an auth user id, and admitting it here would leak the
+/// bank's counterparty accounts to the very holders the holder-scoped policy
+/// exists to fence off.
+pub fn may_read_internal(a: &crate::auth::AuthContext) -> bool {
+    a.is_platform_admin() || a.claims.is_org_admin() || a.claims.is_env_admin()
+}
+
 /// The header a service caller uses to name the tenant it is acting for.
 ///
 /// The platform-wide tenancy contract (func, storage, cron, the CLI lane):

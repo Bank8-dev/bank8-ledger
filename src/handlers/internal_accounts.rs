@@ -81,9 +81,19 @@ pub async fn create_internal_account(
     // never strips - see `resolve_request_env`.
     let env_id = crate::handlers::resolve_request_env(&a, &headers, None)?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context_ext(&mut conn, env_id, &a)
-        .await
-        .map_err(err_db)?;
+    // A staff-realm admin creates internal counterparty plumbing; the
+    // RETURNING clause reads the row back under the same policy set, which
+    // admits an internal row to a user token only via the staff-override
+    // stamp (see `list_internal_accounts`).
+    if crate::handlers::may_read_internal(&a) {
+        crate::handlers::set_staff_override_context(&mut conn, env_id, &a)
+            .await
+            .map_err(err_db)?;
+    } else {
+        set_tenant_context_ext(&mut conn, env_id, &a)
+            .await
+            .map_err(err_db)?;
+    }
     let row = sqlx::query(
         r#"INSERT INTO accounts (env_id, account_type, product_type, nickname, denomination, status)
            VALUES ($1, 'internal', $2, $3, $4, 'active')
@@ -164,9 +174,21 @@ pub async fn list_internal_accounts(
     // the explicit `WHERE env_id` use the same resolved value - binding the
     // token env after stamping another one reads zero rows in the target env.
     let env_id = crate::handlers::resolve_request_env(&a, &headers, q.target_env_id.as_deref())?;
-    set_tenant_context_ext(&mut conn, env_id, &a)
-        .await
-        .map_err(err_db)?;
+    // Internal counterparty accounts carry no customer owner, so the
+    // `accounts_select` policy admits them only via the §10.1 staff-override
+    // stamp (or an M2M `holder:view-all`). A staff-realm admin token (the
+    // operator console, the CLI operator) reads them for the env it was
+    // authorised for above; a customer token never carries an admin scope and
+    // keeps the holder branch, which returns none of them.
+    if crate::handlers::may_read_internal(&a) {
+        crate::handlers::set_staff_override_context(&mut conn, env_id, &a)
+            .await
+            .map_err(err_db)?;
+    } else {
+        set_tenant_context_ext(&mut conn, env_id, &a)
+            .await
+            .map_err(err_db)?;
+    }
     let rows = sqlx::query(
         r#"SELECT a.id, a.nickname, a.product_type, a.denomination, a.status,
                   b.amount AS current_balance
@@ -226,9 +248,15 @@ pub async fn get_internal_account(
     // tenant a service caller names on the platform tenancy contract.
     let env_id = crate::handlers::resolve_request_env(&a, &headers, None)?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context_ext(&mut conn, env_id, &a)
-        .await
-        .map_err(err_db)?;
+    if crate::handlers::may_read_internal(&a) {
+        crate::handlers::set_staff_override_context(&mut conn, env_id, &a)
+            .await
+            .map_err(err_db)?;
+    } else {
+        set_tenant_context_ext(&mut conn, env_id, &a)
+            .await
+            .map_err(err_db)?;
+    }
     let row = sqlx::query(
         r#"SELECT a.id, a.nickname, a.product_type, a.denomination, a.status,
                   b.amount AS current_balance
