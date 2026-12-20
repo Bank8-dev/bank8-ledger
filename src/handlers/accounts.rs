@@ -298,7 +298,11 @@ pub async fn create_account(
     // staff env here left the RLS policy on `accounts` unsatisfied
     // ("new row violates row-level security policy"), which read like a
     // tenancy bug rather than a missing context.
-    let env_id = crate::handlers::resolve_org_env(&headers, uuid::Uuid::nil(), a.env_id());
+    //
+    // A certificate workload acting for a tenant names it on the platform
+    // tenancy contract (`x-sentin8-target-env-id`), which the TLS middleware
+    // never strips - see `resolve_request_env`.
+    let env_id = crate::handlers::resolve_request_env(&a, &headers, None)?;
     // Deliberately verbose while diagnosing the write path: an RLS rejection
     // on `accounts` has exactly two possible causes - the header named no env
     // (so the token's own staff env was stamped) or it named the wrong one -
@@ -517,6 +521,10 @@ pub struct ListAccountsQuery {
     /// tokens (env-locked) and never widens customer-data visibility.
     #[serde(default)]
     pub env_id: Option<String>,
+    /// The tenant this read is for (platform tenancy contract). Omitted = the
+    /// caller's own env; a service caller names the tenant it acts for.
+    #[serde(default)]
+    pub target_env_id: Option<String>,
 }
 
 #[utoipa::path(
@@ -528,6 +536,7 @@ pub struct ListAccountsQuery {
         ("account_type" = Option<String>, Query, description = "Filter by account type (customer|internal)"),
         ("status" = Option<String>, Query, description = "Filter by status"),
         ("env_id" = Option<String>, Query, description = "Staff-realm env override for internal-account reads (org-validated)"),
+        ("target_env_id" = Option<String>, Query, description = "Platform tenancy contract: the tenant a service caller acts for (or via x-sentin8-target-env-id)"),
     ),
     responses(
         (status = 200, description = "List of accounts", body = [AccountResponse]),
@@ -550,6 +559,12 @@ pub async fn list_accounts(
     )
     .await?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
+    // The tenant this read is for: the caller's own env, or the tenant a
+    // service caller names on the platform tenancy contract. The staff
+    // `?env_id=` override below may still move it for staff-realm tokens
+    // (validated against org membership).
+    let contract_env =
+        crate::handlers::resolve_request_env(&a, &headers, q.target_env_id.as_deref())?;
     // §10.1 - staff-realm env override (isolation-design §10 pattern).
     // Internal accounts are counterparty plumbing seeded per CUSTOMER env,
     // while staff tokens claim the STAFF auth env - the resolver must be
@@ -590,7 +605,7 @@ pub async fn list_accounts(
             }
         }
     }
-    let effective_env = staff_env_override.unwrap_or_else(|| a.env_id());
+    let effective_env = staff_env_override.unwrap_or(contract_env);
     // The accounts query filters on THIS env, while the caller-customer
     // lookup does not. If they disagree the list is empty with no error,
     // which is indistinguishable from "you have no accounts" - so name both.
@@ -744,8 +759,11 @@ pub async fn get_account(
         sentin8::shield::EvalTarget::new("bank8:ledger:accounts:read"),
     )
     .await?;
+    // The tenant this read is for: the caller's own env, or the tenant a
+    // service caller names on the platform tenancy contract.
+    let env_id = crate::handlers::resolve_request_env(&a, &headers, None)?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context_ext(&mut conn, a.env_id(), &a)
+    set_tenant_context_ext(&mut conn, env_id, &a)
         .await
         .map_err(err_db)?;
     // Defence-in-depth (AGENTS.md: explicit WHERE env_id is mandatory):
@@ -763,7 +781,7 @@ pub async fn get_account(
                           AND account_type = 'customer' AND deleted_at IS NULL"#,
             )
             .bind(id)
-            .bind(a.env_id())
+            .bind(env_id)
             .bind(cid)
             .fetch_optional(&mut *conn)
             .await
@@ -777,7 +795,7 @@ pub async fn get_account(
                  FROM accounts WHERE id = $1 AND env_id = $2 AND deleted_at IS NULL"#,
         )
         .bind(id)
-        .bind(a.env_id())
+        .bind(env_id)
         .fetch_optional(&mut *conn)
         .await
         .map_err(err_db)?
@@ -830,10 +848,9 @@ pub async fn account_owner_match(
     set_tenant_context_ext(&mut conn, env_id, &a)
         .await
         .map_err(err_db)?;
-    let result =
-        account_owner_matches(&mut conn, env_id, id, req.customer_id, req.auth_user_id)
-            .await
-            .map_err(err_db)?;
+    let result = account_owner_matches(&mut conn, env_id, id, req.customer_id, req.auth_user_id)
+        .await
+        .map_err(err_db)?;
     conn.commit().await.map_err(err_db)?;
     Ok(Json(result))
 }
@@ -865,10 +882,13 @@ pub async fn update_account(
         sentin8::shield::EvalTarget::new("bank8:ledger:accounts:write"),
     )
     .await?;
+    // The tenant this write is for: the caller's own env, or the tenant a
+    // service caller names on the platform tenancy contract.
+    let env_id = crate::handlers::resolve_request_env(&a, &headers, None)?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
     // Extended setter (scopes + user id reach the RLS GUCs) - the legacy
     // 2-arg form left holder-scoped UPDATE policies untestable.
-    set_tenant_context_ext(&mut conn, a.env_id(), &a)
+    set_tenant_context_ext(&mut conn, env_id, &a)
         .await
         .map_err(err_db)?;
     // Ownership check (§4.3c): holders may only update their own customer
@@ -883,7 +903,7 @@ pub async fn update_account(
                       AND account_type = 'customer' AND deleted_at IS NULL"#,
             )
             .bind(id)
-            .bind(a.env_id())
+            .bind(env_id)
             .bind(cid)
             .fetch_optional(&mut *conn)
             .await
@@ -907,7 +927,7 @@ pub async fn update_account(
     .bind(id)
     .bind(req.nickname.as_deref())
     .bind(req.status.as_deref())
-    .bind(a.env_id())
+    .bind(env_id)
     .fetch_one(&mut *conn)
     .await
     .map_err(err_db)?;
@@ -922,7 +942,7 @@ pub async fn update_account(
     .collect();
     super::emit_event(
         &state.pool,
-        a.env_id(),
+        env_id,
         "bank8:ledger:account:updated",
         serde_json::json!({
             "account_id": id,
@@ -971,19 +991,22 @@ pub async fn get_account_balances(
         sentin8::shield::EvalTarget::new("bank8:ledger:balances:read"),
     )
     .await?;
+    // The tenant this read is for: the caller's own env, or the tenant a
+    // service caller names on the platform tenancy contract.
+    let env_id = crate::handlers::resolve_request_env(&a, &headers, None)?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context_ext(&mut conn, a.env_id(), &a)
+    set_tenant_context_ext(&mut conn, env_id, &a)
         .await
         .map_err(err_db)?;
     // Defence-in-depth (§4.3c): holders can only see balances for their own
-    // customer accounts. Verify ownership (scoped to the token env) before
+    // customer accounts. Verify ownership (scoped to the resolved env) before
     // returning balances.
     if is_customer_holder(&a) {
         let caller_customer_id = resolve_caller_customer_id(&mut conn, &a).await;
         let account_customer: Option<Uuid> = sqlx::query_scalar(
             "SELECT customer_id FROM accounts WHERE id = $1 AND env_id = $2 AND account_type = 'customer' AND deleted_at IS NULL",
         )
-        .bind(id).bind(a.env_id())
+        .bind(id).bind(env_id)
         .fetch_optional(&mut *conn).await.map_err(err_db)?;
         if account_customer.is_none() || account_customer != caller_customer_id {
             return Ok(Json(Vec::new()));
@@ -1064,8 +1087,11 @@ pub async fn get_account_effective_rate(
         sentin8::shield::EvalTarget::new("bank8:ledger:balances:read"),
     )
     .await?;
+    // The tenant this read is for: the caller's own env, or the tenant a
+    // service caller names on the platform tenancy contract.
+    let env_id = crate::handlers::resolve_request_env(&a, &headers, None)?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context_ext(&mut conn, a.env_id(), &a)
+    set_tenant_context_ext(&mut conn, env_id, &a)
         .await
         .map_err(err_db)?;
     // Defence-in-depth (§4.3c), the same rule the balances read applies: a
@@ -1077,7 +1103,7 @@ pub async fn get_account_effective_rate(
         let account_customer: Option<Uuid> = sqlx::query_scalar(
             "SELECT customer_id FROM accounts WHERE id = $1 AND env_id = $2 AND account_type = 'customer' AND deleted_at IS NULL",
         )
-        .bind(id).bind(a.env_id())
+        .bind(id).bind(env_id)
         .fetch_optional(&mut *conn).await.map_err(err_db)?;
         if account_customer.is_none() || account_customer != caller_customer_id {
             // Not this caller's account: the same answer an unknown account
@@ -1092,7 +1118,7 @@ pub async fn get_account_effective_rate(
         "SELECT product_id, denomination FROM accounts WHERE id = $1 AND env_id = $2 AND deleted_at IS NULL",
     )
     .bind(id)
-    .bind(a.env_id())
+    .bind(env_id)
     .fetch_optional(&mut *conn)
     .await
     .map_err(err_db)?;
@@ -1108,7 +1134,7 @@ pub async fn get_account_effective_rate(
                         "SELECT parameters, modules, rate_confirmed_at FROM products WHERE id = $1 AND env_id = $2",
                     )
                     .bind(pid)
-                    .bind(a.env_id())
+                    .bind(env_id)
                     .fetch_optional(&mut *conn)
                     .await
                     .map_err(err_db)?;
@@ -1203,18 +1229,21 @@ pub async fn get_account_transactions(
         sentin8::shield::EvalTarget::new("bank8:ledger:accounts:read"),
     )
     .await?;
+    // The tenant this read is for: the caller's own env, or the tenant a
+    // service caller names on the platform tenancy contract.
+    let env_id = crate::handlers::resolve_request_env(&a, &headers, None)?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context_ext(&mut conn, a.env_id(), &a)
+    set_tenant_context_ext(&mut conn, env_id, &a)
         .await
         .map_err(err_db)?;
     // Defence-in-depth (§4.3c): holders can only see transactions for their
-    // own customer accounts, scoped to the token env.
+    // own customer accounts, scoped to the resolved env.
     if is_customer_holder(&a) {
         let caller_customer_id = resolve_caller_customer_id(&mut conn, &a).await;
         let account_customer: Option<Uuid> = sqlx::query_scalar(
             "SELECT customer_id FROM accounts WHERE id = $1 AND env_id = $2 AND account_type = 'customer' AND deleted_at IS NULL",
         )
-        .bind(id).bind(a.env_id())
+        .bind(id).bind(env_id)
         .fetch_optional(&mut *conn)
         .await.map_err(err_db)?;
         if account_customer.is_none() || account_customer != caller_customer_id {
@@ -1301,18 +1330,21 @@ pub async fn get_account_statements(
         sentin8::shield::EvalTarget::new("bank8:ledger:accounts:read"),
     )
     .await?;
+    // The tenant this read is for: the caller's own env, or the tenant a
+    // service caller names on the platform tenancy contract.
+    let env_id = crate::handlers::resolve_request_env(&a, &headers, None)?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context_ext(&mut conn, a.env_id(), &a)
+    set_tenant_context_ext(&mut conn, env_id, &a)
         .await
         .map_err(err_db)?;
     // Defence-in-depth (§4.3c): holders can only see statements for their own
-    // customer accounts, scoped to the token env.
+    // customer accounts, scoped to the resolved env.
     if is_customer_holder(&a) {
         let caller_customer_id = resolve_caller_customer_id(&mut conn, &a).await;
         let account_customer: Option<Uuid> = sqlx::query_scalar(
             "SELECT customer_id FROM accounts WHERE id = $1 AND env_id = $2 AND account_type = 'customer' AND deleted_at IS NULL",
         )
-        .bind(id).bind(a.env_id())
+        .bind(id).bind(env_id)
         .fetch_optional(&mut *conn)
         .await.map_err(err_db)?;
         if account_customer.is_none() || account_customer != caller_customer_id {

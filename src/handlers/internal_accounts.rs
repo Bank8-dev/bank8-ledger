@@ -75,7 +75,11 @@ pub async fn create_internal_account(
     // other write here uses. Stamping the token env left the RLS policy on
     // `accounts` unsatisfied and the app's follow-up internal-account create
     // answered 500 while the customer create itself succeeded.
-    let env_id = crate::handlers::resolve_org_env(&headers, uuid::Uuid::nil(), a.env_id());
+    //
+    // A certificate workload acting for a tenant names it on the platform
+    // tenancy contract (`x-sentin8-target-env-id`), which the TLS middleware
+    // never strips - see `resolve_request_env`.
+    let env_id = crate::handlers::resolve_request_env(&a, &headers, None)?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
     set_tenant_context_ext(&mut conn, env_id, &a)
         .await
@@ -85,7 +89,7 @@ pub async fn create_internal_account(
            VALUES ($1, 'internal', $2, $3, $4, 'active')
            RETURNING id, nickname, product_type, denomination, status"#,
     )
-    .bind(a.env_id())
+    .bind(env_id)
     .bind(&req.product_type)
     .bind(&req.nickname)
     .bind(&req.denomination)
@@ -102,7 +106,7 @@ pub async fn create_internal_account(
         Err(e) => return Err(err_db(e)),
     };
     let account_id: Uuid = row.get("id");
-    emit_event(&state.pool, a.env_id(), "bank8:ledger:internalaccount:created",
+    emit_event(&state.pool, env_id, "bank8:ledger:internalaccount:created",
         serde_json::json!({ "account_id": account_id, "nickname": req.nickname, "product_type": req.product_type }))
         .await;
     conn.commit().await.map_err(err_db)?;
@@ -217,16 +221,14 @@ pub async fn get_internal_account(
         sentin8::shield::EvalTarget::new("bank8:ledger:accounts:read"),
     )
     .await?;
-    let mut conn = state.pool.begin().await.map_err(err_db)?;
     // The MANAGED env (see create_internal_account): the token's env is
-    // whoever ISSUED it, the request targets the TLS-named env.
-    set_tenant_context_ext(
-        &mut conn,
-        crate::handlers::resolve_org_env(&headers, uuid::Uuid::nil(), a.env_id()),
-        &a,
-    )
-    .await
-    .map_err(err_db)?;
+    // whoever ISSUED it, the request targets the TLS-named env, or the
+    // tenant a service caller names on the platform tenancy contract.
+    let env_id = crate::handlers::resolve_request_env(&a, &headers, None)?;
+    let mut conn = state.pool.begin().await.map_err(err_db)?;
+    set_tenant_context_ext(&mut conn, env_id, &a)
+        .await
+        .map_err(err_db)?;
     let row = sqlx::query(
         r#"SELECT a.id, a.nickname, a.product_type, a.denomination, a.status,
                   b.amount AS current_balance
@@ -234,7 +236,7 @@ pub async fn get_internal_account(
              LEFT JOIN balances b ON b.account_id = a.id AND b.phase = 'COMMITTED'
             WHERE a.id = $1 AND a.env_id = $2 AND a.account_type = 'internal' AND a.deleted_at IS NULL"#,
     )
-    .bind(id).bind(a.env_id())
+    .bind(id).bind(env_id)
     .fetch_optional(&mut *conn)
     .await
     .map_err(err_db)?

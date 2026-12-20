@@ -72,11 +72,12 @@ pub async fn create_product(
         sentin8::shield::EvalTarget::new("bank8:ledger:products:write"),
     )
     .await?;
-    // Staff SSO tokens carry the STAFF env; the managed env comes from the
-    // TLS-injected X-Sentin8-Env-Id header (Bank8:Admin is served at
-    // bank8-admin.prod.{org}.{tld}). Same pattern as admin_ui.rs - see
-    // resolve_org_env docs.
-    let env_id = crate::handlers::resolve_org_env(&headers, uuid::Uuid::nil(), a.env_id());
+    // The tenant this write is for: the caller's own env, or the tenant a
+    // service caller names on the platform tenancy contract. Staff SSO
+    // tokens carry the STAFF env and the managed env rides the request
+    // (see resolve_org_env); a certificate workload on a tenant's behalf
+    // names it with `x-sentin8-target-env-id`.
+    let env_id = crate::handlers::resolve_request_env(&a, &headers, None)?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
     set_tenant_context(&mut conn, env_id)
         .await
@@ -164,9 +165,10 @@ pub async fn list_products(
         sentin8::shield::EvalTarget::new("bank8:ledger:products:read"),
     )
     .await?;
-    // TLS-injected env wins over the token env - Bank8:Admin staff SSO
-    // tokens carry the staff env but manage the prod env (see create_product).
-    let env_id = crate::handlers::resolve_org_env(&headers, uuid::Uuid::nil(), a.env_id());
+    // The tenant this read is for: the caller's own env, or the tenant a
+    // service caller names on the platform tenancy contract (see
+    // create_product).
+    let env_id = crate::handlers::resolve_request_env(&a, &headers, None)?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
     set_tenant_context(&mut conn, env_id)
         .await
@@ -212,7 +214,7 @@ pub async fn get_product(
         sentin8::shield::EvalTarget::new("bank8:ledger:products:read"),
     )
     .await?;
-    let env_id = crate::handlers::resolve_org_env(&headers, uuid::Uuid::nil(), a.env_id());
+    let env_id = crate::handlers::resolve_request_env(&a, &headers, None)?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
     set_tenant_context(&mut conn, env_id)
         .await
@@ -257,7 +259,7 @@ pub async fn update_product(
         sentin8::shield::EvalTarget::new("bank8:ledger:products:write"),
     )
     .await?;
-    let env_id = crate::handlers::resolve_org_env(&headers, uuid::Uuid::nil(), a.env_id());
+    let env_id = crate::handlers::resolve_request_env(&a, &headers, None)?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
     set_tenant_context(&mut conn, env_id)
         .await
@@ -335,8 +337,9 @@ pub async fn activate_product(
         sentin8::shield::EvalTarget::new("bank8:ledger:products:publish"),
     )
     .await?;
+    let env_id = crate::handlers::resolve_request_env(&a, &headers, None)?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context(&mut conn, a.env_id())
+    set_tenant_context(&mut conn, env_id)
         .await
         .map_err(err_db)?;
     sqlx::query("UPDATE products SET status = 'active', updated_at = now() WHERE id = $1")
@@ -346,7 +349,7 @@ pub async fn activate_product(
         .map_err(err_db)?;
     super::emit_event(
         &state.pool,
-        a.env_id(),
+        env_id,
         "bank8:ledger:product:activated",
         serde_json::json!({ "product_id": id }),
     )
@@ -411,8 +414,9 @@ pub async fn create_product_version(
         sentin8::shield::EvalTarget::new("bank8:ledger:products:write"),
     )
     .await?;
+    let env_id = crate::handlers::resolve_request_env(&a, &headers, None)?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context(&mut conn, a.env_id())
+    set_tenant_context(&mut conn, env_id)
         .await
         .map_err(err_db)?;
     // Get next version number.
@@ -427,14 +431,14 @@ pub async fn create_product_version(
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'draft')
            RETURNING id, product_id, version_number, tside, contract_modules, supported_denominations, parameters, expected_parameters, status, created_at"#,
     )
-    .bind(a.env_id()).bind(product_id).bind(next_version).bind(&tside)
+    .bind(env_id).bind(product_id).bind(next_version).bind(&tside)
     .bind(&req.contract_modules).bind(&req.supported_denominations)
     .bind(&req.parameters).bind(&req.expected_parameters)
     .fetch_one(&mut *conn).await.map_err(err_db)?;
     let version = row_to_version(&row);
     super::emit_event(
         &state.pool,
-        a.env_id(),
+        env_id,
         "bank8:ledger:productversion:created",
         serde_json::json!({ "product_id": product_id, "version_id": version.id }),
     )
@@ -469,7 +473,7 @@ pub async fn list_product_versions(
         sentin8::shield::EvalTarget::new("bank8:ledger:products:read"),
     )
     .await?;
-    let env_id = crate::handlers::resolve_org_env(&headers, uuid::Uuid::nil(), a.env_id());
+    let env_id = crate::handlers::resolve_request_env(&a, &headers, None)?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
     set_tenant_context(&mut conn, env_id)
         .await

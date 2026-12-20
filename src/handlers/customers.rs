@@ -110,7 +110,7 @@ pub async fn create_customer(
     let requested_env = match req.env_id.as_deref().filter(|s| !s.trim().is_empty()) {
         Some(s) => uuid::Uuid::parse_str(s)
             .map_err(|_| (StatusCode::BAD_REQUEST, "invalid env_id format".into()))?,
-        None => crate::handlers::resolve_org_env(&headers, uuid::Uuid::nil(), a.env_id()),
+        None => crate::handlers::resolve_request_env(&a, &headers, None)?,
     };
     set_tenant_context_ext(&mut conn, requested_env, &a)
         .await
@@ -348,8 +348,9 @@ pub async fn list_customers(
         // DIRECTORY read the staff env - so an operator saw one stale row and
         // none of the customers they were looking at, and a spec that
         // resolved "the" customer by email got the wrong environment's row.
-        // `resolve_org_env` is the same resolution every other read/write uses.
-        crate::handlers::resolve_org_env(&headers, uuid::Uuid::nil(), a.env_id())
+        // `resolve_request_env` is the same resolution every other read/write
+        // uses, and also honours a service caller's `x-sentin8-target-env-id`.
+        crate::handlers::resolve_request_env(&a, &headers, None)?
     };
     // Scope by env_id - these explicit WHERE clauses are the primary
     // scoping; RLS is the backstop.
@@ -577,7 +578,7 @@ pub async fn link_auth(
     // `x-sentin8-env-id` header). Using `a.env_id()` here looked in the staff
     // env and matched 0 rows -> `fetch_one` 500 "no rows returned". Resolve the
     // request env so link-auth updates the row create_customer just wrote.
-    let effective_env = crate::handlers::resolve_org_env(&headers, uuid::Uuid::nil(), a.env_id());
+    let effective_env = crate::handlers::resolve_request_env(&a, &headers, None)?;
     set_tenant_context_ext(&mut conn, effective_env, &a)
         .await
         .map_err(err_db)?;
@@ -671,7 +672,7 @@ pub async fn update_customer(
     .await?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
     // Resolve the REQUEST env, not the staff token env - see create_customer.
-    let effective_env = crate::handlers::resolve_org_env(&headers, uuid::Uuid::nil(), a.env_id());
+    let effective_env = crate::handlers::resolve_request_env(&a, &headers, None)?;
     set_tenant_context_ext(&mut conn, effective_env, &a)
         .await
         .map_err(err_db)?;

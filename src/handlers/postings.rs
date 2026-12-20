@@ -142,9 +142,7 @@ pub async fn create_posting(
     }
 
     let mut tx = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context(&mut tx, env_id)
-        .await
-        .map_err(err_db)?;
+    set_tenant_context(&mut tx, env_id).await.map_err(err_db)?;
     tracing::info!(env_id = %env_id, batch_id = %req.batch_id, dry_run = req.dry_run, instructions = req.instructions.len(), "ledger: create_posting tx started");
 
     // Idempotency check.
