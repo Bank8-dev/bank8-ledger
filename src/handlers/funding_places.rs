@@ -55,6 +55,9 @@ pub struct FundingPlacesQuery {
     /// places. Default false: a top-up of an account does not draw from it.
     #[serde(default)]
     pub include_target: bool,
+    /// The tenant this read is for (platform tenancy contract).
+    #[serde(default)]
+    pub target_env_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, IntoParams, ToSchema)]
@@ -541,8 +544,9 @@ pub async fn get_funding_places(
             .max(0),
     );
 
+    let env_id = crate::handlers::resolve_request_env(&a, &headers, q.target_env_id.as_deref())?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context_ext(&mut conn, a.env_id(), &a)
+    set_tenant_context_ext(&mut conn, env_id, &a)
         .await
         .map_err(err_db)?;
 
@@ -553,7 +557,7 @@ pub async fn get_funding_places(
           WHERE id = $1 AND env_id = $2 AND deleted_at IS NULL",
     )
     .bind(id)
-    .bind(a.env_id())
+    .bind(env_id)
     .fetch_optional(&mut *conn)
     .await
     .map_err(err_db)?;
@@ -592,7 +596,7 @@ pub async fn get_funding_places(
         }));
     };
 
-    let places = load_places(&mut conn, a.env_id(), customer_id).await?;
+    let places = load_places(&mut conn, env_id, customer_id).await?;
     let now = Utc::now();
     conn.commit().await.map_err(err_db)?;
 

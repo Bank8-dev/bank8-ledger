@@ -122,6 +122,10 @@ pub struct ListInternalAccountsQuery {
     pub nickname: Option<String>,
     #[serde(default)]
     pub product_type: Option<String>,
+    /// The tenant this read is for (platform tenancy contract). Omitted = the
+    /// caller's own env; a service caller names the tenant it acts for.
+    #[serde(default)]
+    pub target_env_id: Option<String>,
 }
 
 /// `GET /v1/internal-accounts` - list internal accounts (nickname/product_type
@@ -151,15 +155,14 @@ pub async fn list_internal_accounts(
     )
     .await?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    // The MANAGED env (see create_internal_account): the token's env is
-    // whoever ISSUED it, the request targets the TLS-named env.
-    set_tenant_context_ext(
-        &mut conn,
-        crate::handlers::resolve_org_env(&headers, uuid::Uuid::nil(), a.env_id()),
-        &a,
-    )
-    .await
-    .map_err(err_db)?;
+    // The tenant this read is for: the caller's own env, or the tenant a
+    // service caller names on the platform tenancy contract. The context AND
+    // the explicit `WHERE env_id` use the same resolved value - binding the
+    // token env after stamping another one reads zero rows in the target env.
+    let env_id = crate::handlers::resolve_request_env(&a, &headers, q.target_env_id.as_deref())?;
+    set_tenant_context_ext(&mut conn, env_id, &a)
+        .await
+        .map_err(err_db)?;
     let rows = sqlx::query(
         r#"SELECT a.id, a.nickname, a.product_type, a.denomination, a.status,
                   b.amount AS current_balance
@@ -170,7 +173,7 @@ pub async fn list_internal_accounts(
               AND ($3::text IS NULL OR a.product_type = $3)
             ORDER BY a.nickname"#,
     )
-    .bind(a.env_id())
+    .bind(env_id)
     .bind(q.nickname.as_deref())
     .bind(q.product_type.as_deref())
     .fetch_all(&mut *conn)

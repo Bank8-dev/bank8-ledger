@@ -824,11 +824,14 @@ pub async fn account_owner_match(
     )
     .await?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context_ext(&mut conn, a.env_id(), &a)
+    // The tenant this check is for: the caller's own env, or the tenant a
+    // service caller names on the platform tenancy contract.
+    let env_id = crate::handlers::resolve_request_env(&a, &headers, None)?;
+    set_tenant_context_ext(&mut conn, env_id, &a)
         .await
         .map_err(err_db)?;
     let result =
-        account_owner_matches(&mut conn, a.env_id(), id, req.customer_id, req.auth_user_id)
+        account_owner_matches(&mut conn, env_id, id, req.customer_id, req.auth_user_id)
             .await
             .map_err(err_db)?;
     conn.commit().await.map_err(err_db)?;

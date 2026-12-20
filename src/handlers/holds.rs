@@ -85,15 +85,21 @@ pub struct ReleaseHoldRequest {
 pub struct ListHoldsQuery {
     #[serde(default)]
     pub active_only: Option<bool>,
+    /// The tenant this read is for (platform tenancy contract).
+    #[serde(default)]
+    pub target_env_id: Option<String>,
 }
 
 /// `?denomination=` overrides the account's own denomination when reading
 /// availability (an account with no balance row in that currency reads as
-/// zero - the same posture as the balances handlers).
+/// zero - the same posture as the balances handlers). `?target_env_id=` is
+/// the platform tenancy contract: the tenant a service caller acts for.
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
 pub struct AvailabilityQuery {
     #[serde(default)]
     pub denomination: Option<String>,
+    #[serde(default)]
+    pub target_env_id: Option<String>,
 }
 
 /// The availability summary: what the customer can actually spend is the
@@ -227,8 +233,11 @@ pub async fn place_hold(
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
+    // The tenant this hold is for: the caller's own env, or the tenant a
+    // service caller names on the platform tenancy contract.
+    let env_id = crate::handlers::resolve_request_env(&a, &headers, None)?;
     let mut tx = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context_ext(&mut tx, a.env_id(), &a)
+    set_tenant_context_ext(&mut tx, env_id, &a)
         .await
         .map_err(err_db)?;
     verify_holder_account_access(&mut tx, &a, req.account_id).await?;
@@ -322,7 +331,7 @@ pub async fn place_hold(
         "INSERT INTO holds (env_id, account_id, denomination, amount, reason, external_ref, expires_at) \
          VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING {HOLD_COLUMNS}"
     ))
-    .bind(a.env_id())
+    .bind(env_id)
     .bind(req.account_id)
     .bind(&req.denomination)
     .bind(req.amount)
@@ -338,7 +347,7 @@ pub async fn place_hold(
     // (the posting-path discipline; a hold is money-adjacent state).
     sentin8::bus::outbox::insert_outbox_row(
         &mut *tx,
-        a.env_id(),
+        env_id,
         "ledger",
         "bank8:ledger:hold:placed",
         &serde_json::json!({
@@ -392,8 +401,9 @@ pub async fn get_hold(
         sentin8::shield::EvalTarget::new("bank8:ledger:holds:read"),
     )
     .await?;
+    let env_id = crate::handlers::resolve_request_env(&a, &headers, None)?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context_ext(&mut conn, a.env_id(), &a)
+    set_tenant_context_ext(&mut conn, env_id, &a)
         .await
         .map_err(err_db)?;
     let row = sqlx::query(&format!("SELECT {HOLD_COLUMNS} FROM holds WHERE id = $1"))
@@ -451,8 +461,9 @@ pub async fn release_hold(
         sentin8::shield::EvalTarget::new("bank8:ledger:holds:write"),
     )
     .await?;
+    let env_id = crate::handlers::resolve_request_env(&a, &headers, None)?;
     let mut tx = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context_ext(&mut tx, a.env_id(), &a)
+    set_tenant_context_ext(&mut tx, env_id, &a)
         .await
         .map_err(err_db)?;
     let current = sqlx::query(&format!(
@@ -494,7 +505,7 @@ pub async fn release_hold(
 
     sentin8::bus::outbox::insert_outbox_row(
         &mut *tx,
-        a.env_id(),
+        env_id,
         "ledger",
         "bank8:ledger:hold:released",
         &serde_json::json!({
@@ -557,8 +568,9 @@ pub async fn list_account_holds(
         sentin8::shield::EvalTarget::new("bank8:ledger:holds:read"),
     )
     .await?;
+    let env_id = crate::handlers::resolve_request_env(&a, &headers, q.target_env_id.as_deref())?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context_ext(&mut conn, a.env_id(), &a)
+    set_tenant_context_ext(&mut conn, env_id, &a)
         .await
         .map_err(err_db)?;
     verify_holder_account_access(&mut conn, &a, id).await?;
@@ -621,8 +633,9 @@ pub async fn get_account_availability(
         sentin8::shield::EvalTarget::new("bank8:ledger:holds:read"),
     )
     .await?;
+    let env_id = crate::handlers::resolve_request_env(&a, &headers, q.target_env_id.as_deref())?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context_ext(&mut conn, a.env_id(), &a)
+    set_tenant_context_ext(&mut conn, env_id, &a)
         .await
         .map_err(err_db)?;
     verify_holder_account_access(&mut conn, &a, id).await?;

@@ -431,7 +431,9 @@ pub async fn get_customer(
     // delegation (and without `holder:view-all`). Customer-realm callers
     // (no sentin8:Auth user id in `sub`) stay env-locked to their claims
     // env; cross-env requests 404 (never reveal existence cross-env).
-    let caller_env = a.env_id();
+    // The tenant this read is for: the caller's own env, or the tenant a
+    // service caller names on the platform tenancy contract.
+    let caller_env = crate::handlers::resolve_request_env(&a, &headers, None)?;
     let staff_realm = a.claims.sentin8_auth_user_uuid().is_some();
     let row_env: Option<Uuid> = sqlx::query_scalar("SELECT env_id FROM customers WHERE id = $1")
         .bind(id)

@@ -172,6 +172,71 @@ pub async fn set_staff_override_context(
     .map(|_| ())
 }
 
+/// The header a service caller uses to name the tenant it is acting for.
+///
+/// The platform-wide tenancy contract (func, storage, cron, the CLI lane):
+/// tenancy travels per request while OWNERSHIP stays per identity
+/// (`sentin8-bus/DESIGN.md` §4.3). `x-sentin8-env-id` cannot carry it: the
+/// TLS context middleware replaces that header from the Host mapping, and
+/// the platform-plane Host (`{service}.ops.sys.{domain}`) maps to the
+/// SYSTEM environment. A caller on a tenant's behalf therefore names the
+/// tenant explicitly on this header (or the `target_env_id` query param),
+/// exactly as the platform's own provisioning clients do.
+pub const TARGET_ENV_HEADER: &str = "x-sentin8-target-env-id";
+
+/// Resolve the tenant env a request operates on, honouring an explicit
+/// target env on the platform contract.
+///
+/// - No target named → the caller's env (the TLS-injected header / token,
+///   as [`resolve_org_env`] already resolves it).
+/// - Target equal to the caller's env → the same thing.
+/// - Target different → only a **certificate-authenticated workload**
+///   (`a.workload` is the authorization record; the caller is not a person
+///   and may legitimately act for any tenant it serves) or an admin scope
+///   may cross. A user token naming another env is refused: cross-env
+///   access must come from a role, never a request field.
+/// - Malformed → 400, never a silent fallback to the caller's env.
+///
+/// This is the receiver side of the contract `get_posting_instructions`
+/// already applies for its own `env_id` query: the tenant is DATA on the
+/// request, never derived from a hostname (AGENTS.md: "Services read these
+/// headers - never do their own hostname-based tenant resolution").
+pub fn resolve_request_env(
+    a: &crate::auth::AuthContext,
+    headers: &axum::http::HeaderMap,
+    queried: Option<&str>,
+) -> Result<uuid::Uuid, (axum::http::StatusCode, String)> {
+    let requested = headers
+        .get(TARGET_ENV_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| queried.map(str::trim).filter(|s| !s.is_empty()));
+    let Some(raw) = requested else {
+        return Ok(resolve_org_env(headers, uuid::Uuid::nil(), a.env_id()));
+    };
+    let env = uuid::Uuid::parse_str(raw).map_err(|e| {
+        (
+            axum::http::StatusCode::BAD_REQUEST,
+            format!("invalid target_env_id: {e}"),
+        )
+    })?;
+    if env == a.env_id() {
+        return Ok(env);
+    }
+    let authorized = a.workload.is_some()
+        || a.is_platform_admin()
+        || a.claims.is_org_admin()
+        || a.claims.is_env_admin();
+    if !authorized {
+        return Err((
+            axum::http::StatusCode::FORBIDDEN,
+            "caller has no role in the target environment".into(),
+        ));
+    }
+    Ok(env)
+}
+
 /// Resolve the effective env for a request.
 /// Story - reads env from the token claims only. BFF exchanges
 /// sys-realm tokens via RFC 8693 , so the JWT claims carry the

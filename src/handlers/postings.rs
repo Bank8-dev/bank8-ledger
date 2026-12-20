@@ -118,6 +118,9 @@ pub async fn create_posting(
         sentin8::shield::EvalTarget::new("bank8:ledger:postings:write"),
     )
     .await?;
+    // The tenant this posting belongs to: the caller's own env, or the tenant a
+    // service caller names on the platform tenancy contract.
+    let env_id = crate::handlers::resolve_request_env(&a, &headers, None)?;
     if req.instructions.is_empty() {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -139,10 +142,10 @@ pub async fn create_posting(
     }
 
     let mut tx = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context(&mut tx, a.env_id())
+    set_tenant_context(&mut tx, env_id)
         .await
         .map_err(err_db)?;
-    tracing::info!(env_id = %a.env_id(), batch_id = %req.batch_id, dry_run = req.dry_run, instructions = req.instructions.len(), "ledger: create_posting tx started");
+    tracing::info!(env_id = %env_id, batch_id = %req.batch_id, dry_run = req.dry_run, instructions = req.instructions.len(), "ledger: create_posting tx started");
 
     // Idempotency check.
     if let Some(key) = &req.idempotency_key {
@@ -150,7 +153,7 @@ pub async fn create_posting(
             "SELECT id FROM postings WHERE idempotency_key = $1 AND env_id = $2",
         )
         .bind(key)
-        .bind(a.env_id())
+        .bind(env_id)
         .fetch_optional(&mut *tx)
         .await
         .map_err(err_db)?;
@@ -181,7 +184,7 @@ pub async fn create_posting(
            DO UPDATE SET batch_id = postings.batch_id
            RETURNING id, batch_id, status, instruction_count, created_at, completed_at"#,
     )
-    .bind(a.env_id())
+    .bind(env_id)
     .bind(&req.batch_id)
     .bind(&req.idempotency_key)
     .bind(req.instructions.len() as i32)
@@ -246,7 +249,7 @@ pub async fn create_posting(
             r#"SELECT denomination FROM accounts WHERE id = $1 AND env_id = $2"#,
         )
         .bind(instr.debit_account)
-        .bind(a.env_id())
+        .bind(env_id)
         .fetch_optional(&mut *tx)
         .await
         .map_err(err_db)?;
@@ -254,7 +257,7 @@ pub async fn create_posting(
             r#"SELECT denomination FROM accounts WHERE id = $1 AND env_id = $2"#,
         )
         .bind(instr.credit_account)
-        .bind(a.env_id())
+        .bind(env_id)
         .fetch_optional(&mut *tx)
         .await
         .map_err(err_db)?;
@@ -309,7 +312,7 @@ pub async fn create_posting(
             r#"SELECT product_id, product_type FROM accounts WHERE id = $1 AND env_id = $2"#,
         )
         .bind(instr.debit_account)
-        .bind(a.env_id())
+        .bind(env_id)
         .fetch_optional(&mut *tx)
         .await
         .map_err(err_db)?;
@@ -324,7 +327,7 @@ pub async fn create_posting(
                         let prow = sqlx::query(
                         r#"SELECT parameters, modules FROM products WHERE id = $1 AND env_id = $2"#,
                     )
-                    .bind(pid).bind(a.env_id())
+                    .bind(pid).bind(env_id)
                     .fetch_optional(&mut *tx).await.map_err(err_db)?;
                         let v = prow
                             .map(|r| {
@@ -440,7 +443,7 @@ pub async fn create_posting(
                   debit_address, credit_address, amount, denomination, value_timestamp, status)
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'accepted')"#,
         )
-        .bind(a.env_id())
+        .bind(env_id)
         .bind(posting_id)
         .bind(&instr.instruction_type)
         .bind(instr.debit_account)
@@ -463,7 +466,7 @@ pub async fn create_posting(
                ON CONFLICT (account_id, denomination, address, phase)
                DO UPDATE SET amount = balances.amount - ($5), updated_at = now()"#,
         )
-        .bind(a.env_id())
+        .bind(env_id)
         .bind(instr.debit_account)
         .bind(&instr.denomination)
         .bind(&instr.debit_address)
@@ -478,7 +481,7 @@ pub async fn create_posting(
                ON CONFLICT (account_id, denomination, address, phase)
                DO UPDATE SET amount = balances.amount + ($5), updated_at = now()"#,
         )
-        .bind(a.env_id())
+        .bind(env_id)
         .bind(instr.credit_account)
         .bind(&instr.denomination)
         .bind(&instr.credit_address)
@@ -492,7 +495,7 @@ pub async fn create_posting(
             r#"INSERT INTO transactions (env_id, account_id, posting_id, amount, denomination, direction, description, value_timestamp, booking_timestamp)
                VALUES ($1, $2, $3, $4, $5, 'debit', $6, $7, now())"#,
         )
-        .bind(a.env_id()).bind(instr.debit_account).bind(posting_id)
+        .bind(env_id).bind(instr.debit_account).bind(posting_id)
         .bind(amount).bind(&instr.denomination).bind(instr.description.as_deref()).bind(value_ts)
         .execute(&mut *tx).await.map_err(err_db)?;
 
@@ -500,7 +503,7 @@ pub async fn create_posting(
             r#"INSERT INTO transactions (env_id, account_id, posting_id, amount, denomination, direction, description, value_timestamp, booking_timestamp)
                VALUES ($1, $2, $3, $4, $5, 'credit', $6, $7, now())"#,
         )
-        .bind(a.env_id()).bind(instr.credit_account).bind(posting_id)
+        .bind(env_id).bind(instr.credit_account).bind(posting_id)
         .bind(amount).bind(&instr.denomination).bind(instr.description.as_deref()).bind(value_ts)
         .execute(&mut *tx).await.map_err(err_db)?;
 
@@ -522,7 +525,7 @@ pub async fn create_posting(
         r#"INSERT INTO audit_events (env_id, actor_user_id, action, target_resource_type, target_resource_id)
            VALUES ($1, $2, $3, 'posting', $4)"#,
     )
-    .bind(a.env_id()).bind(&a.claims.sub).bind("create").bind(posting_id.to_string())
+    .bind(env_id).bind(&a.claims.sub).bind("create").bind(posting_id.to_string())
     .execute(&mut *tx).await.map_err(err_db)?;
 
     // Emit outbox event with publisher identity token (§4.5) - errors
@@ -536,7 +539,7 @@ pub async fn create_posting(
         .map(|s| s.to_string());
     sentin8::bus::outbox::insert_outbox_row_with_publisher(
         &mut *tx,
-        a.env_id(),
+        env_id,
         "ledger",
         "bank8:ledger:posting:created",
         // `ledger_host` rides the event because a consumer CANNOT derive it:
@@ -577,7 +580,7 @@ pub async fn create_posting(
     .ok();
     tracing::info!(
         posting_id = %posting_id,
-        env_id = %a.env_id(),
+        env_id = %env_id,
         batch_id = %req.batch_id,
         readback = ?readback,
         "ledger: posting committed"
