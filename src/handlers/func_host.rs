@@ -278,13 +278,15 @@ pub async fn func_host(
             .bind(req.env_id).bind(&batch_id).bind(req.args.get("idempotency_key").and_then(|v| v.as_str()))
             .fetch_one(&mut *tx).await.map_err(err_db)?;
             let posting_id: Uuid = prow.get("id");
+            let bank_day = crate::handlers::bank_today(&mut tx, req.env_id).await?;
             sqlx::query(
                 r#"INSERT INTO posting_instructions
-                     (env_id, posting_id, instruction_type, debit_account, credit_account, amount, denomination, value_timestamp, status)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, now(), 'accepted')"#,
+                     (env_id, posting_id, instruction_type, debit_account, credit_account, amount, denomination, value_timestamp, status, business_date)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, now(), 'accepted', $8)"#,
             )
             .bind(req.env_id).bind(posting_id).bind(instruction_type).bind(debit).bind(credit)
             .bind(amount).bind(denom)
+            .bind(bank_day)
             .execute(&mut *tx).await.map_err(err_db)?;
             sqlx::query(
                 r#"INSERT INTO balances (env_id, account_id, denomination, address, phase, amount)

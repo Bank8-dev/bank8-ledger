@@ -30,6 +30,7 @@ const HANDLER_ACTIONS: &[&str] = &[
     "bank8:ledger:dlq:republish",
     "bank8:ledger:holds:read",
     "bank8:ledger:holds:write",
+    "bank8:ledger:facility:write",
     "bank8:ledger:jobs:admin",
     "bank8:ledger:jobs:read",
     "bank8:ledger:postings:read",

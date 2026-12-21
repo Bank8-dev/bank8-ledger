@@ -21,9 +21,14 @@
 //! * **Immutable.** RLS grants SELECT and INSERT only, with explicit
 //!   `USING (false)` UPDATE/DELETE policies, so a closed date cannot be
 //!   rewritten - a statement a customer already received must stay true.
-//! * **The business date is a cursor.** `business_dates` holds one row per
-//!   environment. The close advances it; a backdated posting is refused
-//!   against it. Without this cursor "end of day" has no meaning.
+//! * **The business date is the bank's day.** `business_dates` holds one row
+//!   per environment: the date the bank is booked to. Every posting, balance
+//!   snapshot, hold expiry window and the credit engine's certificate is
+//!   stamped with it, so moving the cursor moves the bank's calendar without
+//!   touching the wall clock. Without this cursor "end of day" has no meaning.
+//! * **A backdated posting is refused.** A posting whose value timestamp
+//!   names a day before the business date cannot be booked into a closed day,
+//!   so the posting engine rejects it (422) before any row is written.
 
 use axum::{
     extract::{Path, Query, State},
@@ -104,18 +109,27 @@ pub struct BalanceHistoryQuery {
 #[derive(Debug, serde::Serialize, ToSchema)]
 pub struct BusinessDateResponse {
     pub business_date: NaiveDate,
+    /// The bank's current instant: the wall clock shifted by the same offset
+    /// the business date carries, so a staleness window or an expiry measured
+    /// in days follows the bank's calendar.
+    pub bank_now: chrono::DateTime<chrono::Utc>,
     pub advanced_by: Option<Uuid>,
     pub advanced_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// True while a close has established the cursor; false when the bank
+    /// has never closed and is therefore booked to today.
+    pub established: bool,
 }
 
-/// `GET /v1/business-date` - the date the bank is currently booked to.
+/// `GET /v1/business-date` - the day the bank is currently booked to.
+///
+/// A bank that has never closed is booked to today, so the effective day is
+/// always answered; `established` says whether a close set it.
 #[utoipa::path(
     get,
     path = "/v1/business-date",
     responses(
         (status = 200, description = "Current business date", body = BusinessDateResponse),
         (status = 403, description = "Missing bank8:ledger:accounts:read scope"),
-        (status = 404, description = "No business date set for this environment"),
     ),
     security(("bank8:ledger:accounts:read" = [])),
     tag = "ledger",
@@ -132,29 +146,43 @@ pub async fn get_business_date(
         sentin8::shield::EvalTarget::new("bank8:ledger:accounts:read"),
     )
     .await?;
+    let env_id = crate::handlers::resolve_request_env(&a, &headers, None)?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context(&mut conn, a.env_id())
+    set_tenant_context(&mut conn, env_id)
         .await
         .map_err(err_db)?;
     let row = sqlx::query(
-        r#"SELECT business_date, advanced_by, advanced_at
+        r#"SELECT business_date, advanced_by, advanced_at, ledger.bank_now($1) AS bank_now
              FROM business_dates WHERE env_id = $1"#,
     )
-    .bind(a.env_id())
+    .bind(env_id)
     .fetch_optional(&mut *conn)
     .await
     .map_err(err_db)?;
-    let Some(row) = row else {
-        return Err((
-            StatusCode::NOT_FOUND,
-            "no business date has been set for this environment; run a close to establish one"
-                .into(),
-        ));
+    let (business_date, bank_now, advanced_by, advanced_at, established) = match row {
+        Some(row) => (
+            row.get("business_date"),
+            row.get("bank_now"),
+            row.get("advanced_by"),
+            row.get("advanced_at"),
+            true,
+        ),
+        // A bank that has never closed is booked to today.
+        None => {
+            let today = sqlx::query_scalar::<_, NaiveDate>("SELECT CURRENT_DATE")
+                .fetch_one(&mut *conn)
+                .await
+                .map_err(err_db)?;
+            (today, chrono::Utc::now(), None, None, false)
+        }
     };
+    conn.commit().await.map_err(err_db)?;
     Ok(Json(BusinessDateResponse {
-        business_date: row.get("business_date"),
-        advanced_by: row.get("advanced_by"),
-        advanced_at: row.get("advanced_at"),
+        business_date,
+        bank_now,
+        advanced_by,
+        advanced_at,
+        established,
     }))
 }
 
@@ -188,8 +216,9 @@ pub async fn close_business_date(
         sentin8::shield::EvalTarget::new("bank8:ledger:schedules:write"),
     )
     .await?;
+    let env_id = crate::handlers::resolve_request_env(&a, &headers, None)?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context(&mut conn, a.env_id())
+    set_tenant_context(&mut conn, env_id)
         .await
         .map_err(err_db)?;
 
@@ -201,7 +230,7 @@ pub async fn close_business_date(
            ON CONFLICT (env_id) DO UPDATE SET env_id = EXCLUDED.env_id
            RETURNING business_date"#,
     )
-    .bind(a.env_id())
+    .bind(env_id)
     .fetch_one(&mut *conn)
     .await
     .map_err(err_db)?;
@@ -230,7 +259,7 @@ pub async fn close_business_date(
            ON CONFLICT (account_id, denomination, address, phase, business_date)
            DO NOTHING"#,
     )
-    .bind(a.env_id())
+    .bind(env_id)
     .bind(closing)
     .bind(req.processing_group_id)
     .execute(&mut *conn)
@@ -242,7 +271,7 @@ pub async fn close_business_date(
     // How many positions already had a snapshot for this date.
     let total_positions =
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM balances WHERE env_id = $1")
-            .bind(a.env_id())
+            .bind(env_id)
             .fetch_one(&mut *conn)
             .await
             .map_err(err_db)?;
@@ -257,10 +286,11 @@ pub async fn close_business_date(
             r#"UPDATE business_dates
                   SET business_date = $2, advanced_by = $3, advanced_at = now(),
                       updated_at = now()
-                WHERE env_id = $1 AND business_date = $3"#,
+                WHERE env_id = $1 AND business_date = $4"#,
         )
-        .bind(a.env_id())
+        .bind(env_id)
         .bind(next)
+        .bind(req.processing_group_id)
         .bind(closing)
         .execute(&mut *conn)
         .await
@@ -275,7 +305,7 @@ pub async fn close_business_date(
 
     emit_event(
         &state.pool,
-        a.env_id(),
+        env_id,
         "bank8:ledger:eod:closed",
         serde_json::json!({
             "business_date": closing,
@@ -330,8 +360,9 @@ pub async fn account_balance_history(
         sentin8::shield::EvalTarget::new("bank8:ledger:accounts:read"),
     )
     .await?;
+    let env_id = crate::handlers::resolve_request_env(&a, &headers, None)?;
     let mut conn = state.pool.begin().await.map_err(err_db)?;
-    set_tenant_context(&mut conn, a.env_id())
+    set_tenant_context(&mut conn, env_id)
         .await
         .map_err(err_db)?;
 
@@ -349,7 +380,7 @@ pub async fn account_balance_history(
             ORDER BY business_date DESC, denomination, address, phase
             LIMIT $6"#,
     )
-    .bind(a.env_id())
+    .bind(env_id)
     .bind(account_id)
     .bind(q.business_date)
     .bind(q.from)

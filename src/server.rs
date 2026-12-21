@@ -269,6 +269,10 @@ pub fn routes(
             "/v1/accounts/{id}/availability",
             get(handlers::holds::get_account_availability),
         )
+        .route(
+            "/v1/accounts/{id}/facility",
+            get(handlers::holds::get_account_facility).put(handlers::holds::put_account_facility),
+        )
         .route("/v1/holds", post(handlers::holds::place_hold))
         .route(
             "/v1/holds/{id}",

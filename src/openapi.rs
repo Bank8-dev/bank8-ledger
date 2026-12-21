@@ -47,7 +47,9 @@ use crate::handlers;
         handlers::holds::get_hold,
         handlers::holds::release_hold,
         handlers::holds::list_account_holds,
-        handlers::holds::get_account_availability,        // ── Products ───────────────────────────────────────────────────
+        handlers::holds::get_account_availability,
+        handlers::holds::get_account_facility,
+        handlers::holds::put_account_facility,        // ── Products ───────────────────────────────────────────────────
         handlers::products::create_product,
         handlers::products::list_products,
         handlers::products::get_product,
@@ -258,6 +260,12 @@ use crate::handlers;
         handlers::eod::CloseBusinessDateRequest,
         handlers::eod::BalanceHistoryQuery,
         handlers::eod::BusinessDateResponse,
+        handlers::holds::HoldResponse,
+        handlers::holds::PlaceHoldRequest,
+        handlers::holds::ReleaseHoldRequest,
+        handlers::holds::AvailabilityResponse,
+        handlers::holds::FacilityResponse,
+        handlers::holds::PutFacilityRequest,
         handlers::calendar::CalendarEventResponse,
         handlers::calendar::CreateCalendarEventRequest,
         handlers::calendar::CalendarPeriodResponse,

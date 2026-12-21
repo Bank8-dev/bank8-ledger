@@ -44,7 +44,7 @@ impl std::fmt::Display for HoldError {
                 available,
             } => write!(
                 f,
-                "cannot hold {requested}: only {available} is available (balance less active holds)"
+                "cannot hold {requested}: only {available} is available (balance plus arranged facility less active holds)"
             ),
             Self::AlreadyReleased { hold_id } => {
                 write!(f, "hold {hold_id} is already released")
@@ -72,23 +72,53 @@ pub struct ActiveHold {
 /// This is the number every "can I afford this" decision must use. Using the
 /// raw balance is how an account gets spent twice - one authorisation holds the
 /// money, another sees the full balance and approves on top of it.
+///
+/// The facility is zero here on purpose: a funding-place read asks what cash
+/// can be moved, and an arranged credit facility is not cash to take.
 pub fn available(balance: Decimal, active_holds: &[ActiveHold]) -> Decimal {
-    let held: Decimal = active_holds.iter().map(|h| h.amount).sum();
-    // Never report a negative availability as spendable: an over-held account
-    // is available for nothing, not for a negative amount.
-    (balance - held).max(Decimal::ZERO)
+    available_with_facility(balance, Decimal::ZERO, active_holds)
 }
 
-/// Whether a hold of `amount` may be placed against this account.
+/// What an account can reserve: its balance, plus the arranged facility a
+/// credit engine has published against it, less everything held.
+///
+/// A collateral-backed credit line lets its customer's card hold against the
+/// customer's repayment account, which holds no cash for the purchase. The
+/// facility is the day's limit less what is drawn - published by the credit
+/// engine, never computed here - so a hold against a zero-balance repayment
+/// account is backed by the line's own headroom. Floored at zero: an over-held
+/// account is available for nothing, never a negative amount.
+pub fn available_with_facility(
+    balance: Decimal,
+    facility: Decimal,
+    active_holds: &[ActiveHold],
+) -> Decimal {
+    let held: Decimal = active_holds.iter().map(|h| h.amount).sum();
+    (balance + facility - held).max(Decimal::ZERO)
+}
+
+/// Whether a hold of `amount` may be placed against this account's own
+/// balance.
 pub fn check_hold(
     balance: Decimal,
+    active_holds: &[ActiveHold],
+    amount: Decimal,
+) -> Result<Decimal, HoldError> {
+    check_hold_with_facility(balance, Decimal::ZERO, active_holds, amount)
+}
+
+/// Whether a hold of `amount` may be placed against this account, backed by
+/// its balance plus the arranged facility published for it.
+pub fn check_hold_with_facility(
+    balance: Decimal,
+    facility: Decimal,
     active_holds: &[ActiveHold],
     amount: Decimal,
 ) -> Result<Decimal, HoldError> {
     if amount <= Decimal::ZERO {
         return Err(HoldError::NonPositiveAmount { amount });
     }
-    let avail = available(balance, active_holds);
+    let avail = available_with_facility(balance, facility, active_holds);
     if amount > avail {
         return Err(HoldError::InsufficientAvailable {
             requested: amount,
@@ -240,5 +270,39 @@ mod tests {
         assert_eq!(available(balance, &held), d("600"));
         // After release the hold is no longer active.
         assert_eq!(available(balance, &[]), d("1000"));
+    }
+
+    #[test]
+    fn a_facility_backs_a_hold_on_an_empty_account() {
+        // A collateral-backed card holds against a repayment account that
+        // holds no cash: the published facility is the day's headroom.
+        assert_eq!(available_with_facility(d("0"), d("500"), &[]), d("500"));
+        assert_eq!(
+            check_hold_with_facility(d("0"), d("500"), &[], d("200")),
+            Ok(d("300"))
+        );
+    }
+
+    #[test]
+    fn a_hold_beyond_the_facility_is_refused() {
+        let refused = check_hold_with_facility(d("0"), d("500"), &[], d("600"));
+        assert!(matches!(
+            refused,
+            Err(HoldError::InsufficientAvailable { .. })
+        ));
+    }
+
+    #[test]
+    fn the_facility_never_makes_availability_negative() {
+        // Facility less than the active holds still reports zero, not a
+        // negative, and a zero facility is the plain balance rule.
+        assert_eq!(
+            available_with_facility(d("0"), d("100"), &holds(&["250"])),
+            Decimal::ZERO
+        );
+        assert_eq!(
+            available_with_facility(d("0"), Decimal::ZERO, &holds(&["250"])),
+            Decimal::ZERO
+        );
     }
 }

@@ -105,6 +105,10 @@ graph TD
 - Every tenant table is FORCE-RLS'd on `env_id`; customer-held tables
   add holder-scoping (`sentin8:holder:view-all` is M2M-only).
 - Money is `rust_decimal` end-to-end; JSON wire format is a string.
+- The bank's day is `business_dates`: every posting is booked to it, the
+  EOD close advances it one day, and a backdated value date is refused.
+- A hold reserves `balance + facility - SUM(active holds)`: the facility
+  is the credit engine's published headroom, never cash.
 
 ## Unresolved Questions / Future Designs
 

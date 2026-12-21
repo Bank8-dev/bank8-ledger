@@ -103,17 +103,46 @@ pub struct AvailabilityQuery {
 }
 
 /// The availability summary: what the customer can actually spend is the
-/// balance less everything held (`src/holds.rs::available`).
+/// balance plus the arranged facility less everything held
+/// (`src/holds.rs::available_with_facility`).
 #[derive(Debug, serde::Serialize, ToSchema)]
 pub struct AvailabilityResponse {
     pub account_id: Uuid,
     pub denomination: String,
     /// The committed balance at `address = 'DEFAULT'`, `phase = 'COMMITTED'`.
     pub balance: Decimal,
+    /// The arranged facility the credit engine published against this
+    /// account (the credit line's headroom), zero when none is published.
+    /// Credit, not cash: the sweep and park reads never count it.
+    pub facility: Decimal,
     /// The sum of the active (not released, not expired) holds.
     pub held: Decimal,
-    /// `balance - held`, floored at zero - never negative.
+    /// `balance + facility - held`, floored at zero - never negative.
     pub available: Decimal,
+}
+
+/// A published arranged facility: the credit an account may reserve beyond
+/// its own balance (the credit line's headroom on the repayment account).
+#[derive(Debug, serde::Serialize, ToSchema)]
+pub struct FacilityResponse {
+    pub account_id: Uuid,
+    pub denomination: String,
+    pub amount: Decimal,
+    /// Which caller published the figure.
+    pub source: String,
+    pub updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Publish an arranged facility. The credit engine sends the day's headroom
+/// (`limit - drawn`) after it issues a certificate or a draw settles; a zero
+/// amount withdraws the facility (stored, not deleted, so the last publisher
+/// and the time stay visible).
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct PutFacilityRequest {
+    /// Defaults to the account's own denomination.
+    #[serde(default)]
+    pub denomination: Option<String>,
+    pub amount: Decimal,
 }
 
 /// The SELECT column list for a hold row, shared by every read handler.
@@ -138,7 +167,13 @@ fn row_to_hold(row: &sqlx::postgres::PgRow) -> HoldResponse {
 
 /// The active-set predicate: not released and not yet expired. Kept in
 /// one place so the list filter and the availability sum cannot drift.
-const ACTIVE_PREDICATE: &str = "released_at IS NULL AND (expires_at IS NULL OR expires_at > now())";
+///
+/// Expiry is measured on the bank's clock (`ledger.bank_now`): an
+/// authorisation expires a number of BUSINESS days after it was placed, so a
+/// day the bank has advanced releases the holds that day's clock has passed,
+/// whether or not the wall clock has caught up.
+const ACTIVE_PREDICATE: &str =
+    "released_at IS NULL AND (expires_at IS NULL OR expires_at > ledger.bank_now(env_id))";
 
 /// Defence-in-depth (the same §4.3c branch as the balances handlers):
 /// a customer holder can only see and place holds on their own customer
@@ -312,6 +347,20 @@ pub async fn place_hold(
     .map_err(err_db)?;
     let balance = balance.unwrap_or(Decimal::ZERO);
 
+    // The arranged facility published against this account (the credit
+    // line's headroom on a repayment account): credit that backs a hold on
+    // an account holding no cash. Zero when none was published.
+    let facility: Decimal = sqlx::query_scalar(
+        "SELECT COALESCE((SELECT amount FROM account_facilities \
+         WHERE env_id = $1 AND account_id = $2 AND denomination = $3), 0)",
+    )
+    .bind(env_id)
+    .bind(req.account_id)
+    .bind(&req.denomination)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(err_db)?;
+
     let active: Vec<ActiveHold> = sqlx::query(&format!(
         "SELECT amount FROM holds WHERE account_id = $1 AND denomination = $2 AND {ACTIVE_PREDICATE}"
     ))
@@ -324,8 +373,24 @@ pub async fn place_hold(
     .map(|r| ActiveHold { amount: r.get("amount") })
     .collect();
 
-    holds::check_hold(balance, &active, req.amount)
+    holds::check_hold_with_facility(balance, facility, &active, req.amount)
         .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
+
+    // The expiry is a WINDOW from now, not an absolute instant: the active
+    // set is measured on the bank's clock (`ledger.bank_now`), so a caller
+    // asking for seven days gets seven business days. Re-base the caller's
+    // wall-clock expiry onto the bank's clock here, where the offset is
+    // known, so a hold's own window is the same number of days on the bank's
+    // calendar as the caller asked for.
+    let bank_offset_secs: i64 =
+        sqlx::query_scalar("SELECT EXTRACT(EPOCH FROM (ledger.bank_now($1) - now()))::bigint")
+            .bind(env_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(err_db)?;
+    let expires_at = req
+        .expires_at
+        .map(|at| at + chrono::Duration::seconds(bank_offset_secs));
 
     let inserted = sqlx::query(&format!(
         "INSERT INTO holds (env_id, account_id, denomination, amount, reason, external_ref, expires_at) \
@@ -337,7 +402,7 @@ pub async fn place_hold(
     .bind(req.amount)
     .bind(&req.reason)
     .bind(external_ref)
-    .bind(req.expires_at)
+    .bind(expires_at)
     .fetch_one(&mut *tx)
     .await
     .map_err(err_db)?;
@@ -669,6 +734,17 @@ pub async fn get_account_availability(
     .map_err(err_db)?;
     let balance = balance.unwrap_or(Decimal::ZERO);
 
+    let facility: Decimal = sqlx::query_scalar(
+        "SELECT COALESCE((SELECT amount FROM account_facilities \
+         WHERE env_id = $1 AND account_id = $2 AND denomination = $3), 0)",
+    )
+    .bind(env_id)
+    .bind(id)
+    .bind(&denomination)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(err_db)?;
+
     let held: Decimal = sqlx::query_scalar(&format!(
         "SELECT COALESCE(SUM(amount), 0) FROM holds \
          WHERE account_id = $1 AND denomination = $2 AND {ACTIVE_PREDICATE}"
@@ -685,7 +761,222 @@ pub async fn get_account_availability(
         account_id: id,
         denomination,
         balance,
+        facility,
         held,
-        available: holds::available(balance, &[ActiveHold { amount: held }]),
+        available: holds::available_with_facility(
+            balance,
+            facility,
+            &[ActiveHold { amount: held }],
+        ),
+    }))
+}
+
+/// `GET /v1/accounts/{id}/facility` - the arranged facility published against
+/// an account, in a currency (defaults to the account's own).
+///
+/// The figure is the credit engine's: the credit line's headroom on its
+/// customer's repayment account. The ledger stores and reports it; it never
+/// computes it. Zero when nothing has been published.
+///
+/// # Errors
+/// `404` when the account does not exist in this env.
+#[utoipa::path(
+    get,
+    path = "/v1/accounts/{id}/facility",
+    params(
+        ("id" = Uuid, Path, description = "Account id"),
+        ("denomination" = Option<String>, Query, description = "Defaults to the account's denomination"),
+    ),
+    responses(
+        (status = 200, description = "The arranged facility", body = FacilityResponse),
+        (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Missing bank8:ledger:holds:read"),
+        (status = 404, description = "Account not found"),
+    ),
+    security(("bank8:ledger:holds:read" = [])),
+    tag = "holds",
+)]
+pub async fn get_account_facility(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Query(q): Query<AvailabilityQuery>,
+) -> Result<Json<FacilityResponse>, (StatusCode, String)> {
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
+    crate::policy::require(
+        &state.policy,
+        &a,
+        &headers,
+        sentin8::shield::EvalTarget::new("bank8:ledger:holds:read"),
+    )
+    .await?;
+    let env_id = crate::handlers::resolve_request_env(&a, &headers, q.target_env_id.as_deref())?;
+    let mut conn = state.pool.begin().await.map_err(err_db)?;
+    set_tenant_context_ext(&mut conn, env_id, &a)
+        .await
+        .map_err(err_db)?;
+    verify_holder_account_access(&mut conn, &a, id).await?;
+    let account_denom: Option<String> =
+        sqlx::query_scalar("SELECT denomination FROM accounts WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(err_db)?;
+    let Some(account_denom) = account_denom else {
+        return Err((StatusCode::NOT_FOUND, format!("account {id} not found")));
+    };
+    let denomination = q
+        .denomination
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(account_denom);
+    let row = sqlx::query(
+        "SELECT amount, source, updated_at FROM account_facilities \
+         WHERE env_id = $1 AND account_id = $2 AND denomination = $3",
+    )
+    .bind(env_id)
+    .bind(id)
+    .bind(&denomination)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(err_db)?;
+    conn.commit().await.map_err(err_db)?;
+    let (amount, source, updated_at) = match row {
+        Some(r) => (
+            r.get::<Decimal, _>("amount"),
+            r.get::<String, _>("source"),
+            r.get::<chrono::DateTime<chrono::Utc>, _>("updated_at"),
+        ),
+        None => (Decimal::ZERO, String::new(), chrono::Utc::now()),
+    };
+    Ok(Json(FacilityResponse {
+        account_id: id,
+        denomination,
+        amount,
+        source,
+        updated_at,
+    }))
+}
+
+/// `PUT /v1/accounts/{id}/facility` - publish the arranged facility the credit
+/// engine has decided for an account.
+///
+/// The figure is `limit - drawn` for the credit line whose repayment account
+/// this is: the headroom a hold may reserve beyond the account's own balance.
+/// A zero amount withdraws the facility. The write is recorded on the same
+/// transaction as a `bank8:ledger:facility:published` outbox row.
+///
+/// # Errors
+/// - `404` when the account does not exist in this env
+/// - `422` when the amount is negative
+#[utoipa::path(
+    put,
+    path = "/v1/accounts/{id}/facility",
+    request_body = PutFacilityRequest,
+    params(("id" = Uuid, Path, description = "Account id")),
+    responses(
+        (status = 200, description = "The published facility", body = FacilityResponse),
+        (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Missing bank8:ledger:facility:write"),
+        (status = 404, description = "Account not found"),
+        (status = 422, description = "The amount is negative"),
+    ),
+    security(("bank8:ledger:facility:write" = [])),
+    tag = "holds",
+)]
+pub async fn put_account_facility(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(req): Json<PutFacilityRequest>,
+) -> Result<Json<FacilityResponse>, (StatusCode, String)> {
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
+    crate::policy::require(
+        &state.policy,
+        &a,
+        &headers,
+        sentin8::shield::EvalTarget::new("bank8:ledger:facility:write"),
+    )
+    .await?;
+    if req.amount < Decimal::ZERO {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("a facility cannot be negative, got {}", req.amount),
+        ));
+    }
+    let env_id = crate::handlers::resolve_request_env(&a, &headers, None)?;
+    let mut tx = state.pool.begin().await.map_err(err_db)?;
+    set_tenant_context_ext(&mut tx, env_id, &a)
+        .await
+        .map_err(err_db)?;
+    verify_holder_account_access(&mut tx, &a, id).await?;
+    // Lock the account row so a facility publication serialises against a
+    // hold placement on the same account.
+    let account_denom: Option<String> =
+        sqlx::query_scalar("SELECT denomination FROM accounts WHERE id = $1 FOR UPDATE")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(err_db)?;
+    let Some(account_denom) = account_denom else {
+        return Err((StatusCode::NOT_FOUND, format!("account {id} not found")));
+    };
+    let denomination = req
+        .denomination
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(account_denom);
+    // Which caller published it: the workload identity when the caller is a
+    // service, else the caller's subject.
+    let source = a
+        .workload
+        .as_ref()
+        .map(|w| w.workload.clone())
+        .unwrap_or_else(|| a.claims.sub.clone());
+    let row = sqlx::query(
+        r#"INSERT INTO account_facilities (env_id, account_id, denomination, amount, source)
+           VALUES ($1, $2, $3, $4, $5)
+           ON CONFLICT (env_id, account_id, denomination)
+           DO UPDATE SET amount = EXCLUDED.amount, source = EXCLUDED.source, updated_at = now()
+           RETURNING amount, source, updated_at"#,
+    )
+    .bind(env_id)
+    .bind(id)
+    .bind(&denomination)
+    .bind(req.amount)
+    .bind(&source)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(err_db)?;
+    let amount: Decimal = row.get("amount");
+    let source: String = row.get("source");
+    let updated_at: chrono::DateTime<chrono::Utc> = row.get("updated_at");
+    sentin8::bus::outbox::insert_outbox_row(
+        &mut *tx,
+        env_id,
+        "ledger",
+        "bank8:ledger:facility:published",
+        &serde_json::json!({
+            "account_id": id,
+            "denomination": denomination,
+            "amount": amount.to_string(),
+            "source": source,
+        }),
+    )
+    .await
+    .map_err(|e| {
+        tracing::error!(error = %e, account_id = %id, "facility outbox insert failed");
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("outbox insert failed: {e}"),
+        )
+    })?;
+    tx.commit().await.map_err(err_db)?;
+    Ok(Json(FacilityResponse {
+        account_id: id,
+        denomination,
+        amount,
+        source,
+        updated_at,
     }))
 }

@@ -34,7 +34,7 @@ vertical. It delivers:
 | 2 | Accounts | Open/close/manage customer and internal accounts, verify account ownership for trusted workloads, with balances, transactions, statements, schedules, attributes, and payment devices |
 | 3 | Products | Product library with versioned parameters, validation modules, activation lifecycle, and plan assignment + migration |
 | 4 | Postings | Synchronous and asynchronous double-entry posting batches with idempotency, dry-run, post-failure republish, and reversal via adjustments |
-| 5 | Balances | Live and end-of-day balances plus balance time series per account |
+| 5 | Balances | Live and end-of-day balances plus balance time series per account, on the bank's own business-date calendar: a close advances the day, a backdated posting is refused, and a hold reserves balance plus any arranged credit facility |
 | 6 | Configuration library | Parameters, flags, restrictions, and their resolution hierarchy (global → product → account) |
 | 7 | Calendars | Business-day calendars, calendar events/periods, and bookkeeping-date resolution |
 | 8 | Schedules & jobs | Scheduled-posting engine with due-scan, job log, retry, batch republish, and a local dead-letter queue with replay |

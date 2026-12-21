@@ -145,6 +145,13 @@ pub async fn create_posting(
     set_tenant_context(&mut tx, env_id).await.map_err(err_db)?;
     tracing::info!(env_id = %env_id, batch_id = %req.batch_id, dry_run = req.dry_run, instructions = req.instructions.len(), "ledger: create_posting tx started");
 
+    // The bank's day and the bank's instant: every movement is booked to the
+    // business date, value timestamps default to the bank's clock, and a
+    // value date before the bank's day is refused (a closed day cannot be
+    // re-booked). Read inside the tenant context so the cursor is this env's.
+    let bank_day = crate::handlers::bank_today(&mut tx, env_id).await?;
+    let bank_instant = crate::handlers::bank_now(&mut tx, env_id).await?;
+
     // Idempotency check.
     if let Some(key) = &req.idempotency_key {
         let existing: Option<Uuid> = sqlx::query_scalar(
@@ -235,7 +242,18 @@ pub async fn create_posting(
 
     for instr in &req.instructions {
         let amount: Decimal = instr.amount.parse().unwrap();
-        let value_ts = instr.value_timestamp.unwrap_or_else(chrono::Utc::now);
+        let value_ts = instr.value_timestamp.unwrap_or(bank_instant);
+        // A backdated value date is refused: the bank's day has moved past
+        // it, and a closed day is history, not a booking target.
+        if instr.value_timestamp.is_some() && value_ts.date_naive() < bank_day {
+            return Err((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!(
+                    "the value date {} is before the bank's business date {bank_day}; a closed day cannot be re-booked",
+                    value_ts.date_naive()
+                ),
+            ));
+        }
 
         // The denomination is the movement's own currency, never a default.
         // Omitted, it is the accounts' denomination (the debit account first,
@@ -438,8 +456,8 @@ pub async fn create_posting(
         sqlx::query(
             r#"INSERT INTO posting_instructions
                  (env_id, posting_id, instruction_type, debit_account, credit_account,
-                  debit_address, credit_address, amount, denomination, value_timestamp, status)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'accepted')"#,
+                  debit_address, credit_address, amount, denomination, value_timestamp, status, business_date)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'accepted', $11)"#,
         )
         .bind(env_id)
         .bind(posting_id)
@@ -451,6 +469,7 @@ pub async fn create_posting(
         .bind(amount)
         .bind(&instr.denomination)
         .bind(value_ts)
+        .bind(bank_day)
         .execute(&mut *tx)
         .await
         .map_err(err_db)?;
@@ -490,19 +509,19 @@ pub async fn create_posting(
 
         // Create transaction records for both accounts.
         sqlx::query(
-            r#"INSERT INTO transactions (env_id, account_id, posting_id, amount, denomination, direction, description, value_timestamp, booking_timestamp)
-               VALUES ($1, $2, $3, $4, $5, 'debit', $6, $7, now())"#,
+            r#"INSERT INTO transactions (env_id, account_id, posting_id, amount, denomination, direction, description, value_timestamp, booking_timestamp, business_date)
+               VALUES ($1, $2, $3, $4, $5, 'debit', $6, $7, now(), $8)"#,
         )
         .bind(env_id).bind(instr.debit_account).bind(posting_id)
-        .bind(amount).bind(&instr.denomination).bind(instr.description.as_deref()).bind(value_ts)
+        .bind(amount).bind(&instr.denomination).bind(instr.description.as_deref()).bind(value_ts).bind(bank_day)
         .execute(&mut *tx).await.map_err(err_db)?;
 
         sqlx::query(
-            r#"INSERT INTO transactions (env_id, account_id, posting_id, amount, denomination, direction, description, value_timestamp, booking_timestamp)
-               VALUES ($1, $2, $3, $4, $5, 'credit', $6, $7, now())"#,
+            r#"INSERT INTO transactions (env_id, account_id, posting_id, amount, denomination, direction, description, value_timestamp, booking_timestamp, business_date)
+               VALUES ($1, $2, $3, $4, $5, 'credit', $6, $7, now(), $8)"#,
         )
         .bind(env_id).bind(instr.credit_account).bind(posting_id)
-        .bind(amount).bind(&instr.denomination).bind(instr.description.as_deref()).bind(value_ts)
+        .bind(amount).bind(&instr.denomination).bind(instr.description.as_deref()).bind(value_ts).bind(bank_day)
         .execute(&mut *tx).await.map_err(err_db)?;
 
         affected_balances.push((instr.debit_account, instr.denomination.clone()));
@@ -667,6 +686,9 @@ pub async fn create_posting_async(
     .map_err(err_db)?;
     let posting_id: Uuid = row.get("id");
 
+    // The bank's day, read once for the whole pending batch.
+    let bank_day = crate::handlers::bank_today(&mut tx, a.env_id()).await?;
+
     // Store instructions as pending. The denomination is resolved from the
     // accounts when the request omits it, and must agree with them when it
     // names one - the same rule the synchronous path applies, so a pending
@@ -721,12 +743,13 @@ pub async fn create_posting_async(
         }
         sqlx::query(
             r#"INSERT INTO posting_instructions
-                 (env_id, posting_id, instruction_type, debit_account, credit_account, amount, denomination, status)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending')"#,
+                 (env_id, posting_id, instruction_type, debit_account, credit_account, amount, denomination, status, business_date)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8)"#,
         )
         .bind(a.env_id()).bind(posting_id)
         .bind(&instr.instruction_type).bind(instr.debit_account).bind(instr.credit_account)
         .bind(amount).bind(&resolved)
+        .bind(bank_day)
         .execute(&mut *tx).await.map_err(err_db)?;
     }
 
@@ -1339,13 +1362,24 @@ async fn create_posting_inner(
     .await
     .map_err(err_db)?;
     let posting_id: Uuid = row.get("id");
+    let bank_day = crate::handlers::bank_today(&mut tx, env_id).await?;
     for instr in &req.instructions {
         let amount: Decimal = instr.amount.parse().unwrap_or(Decimal::ZERO);
+        let value_ts = instr.value_timestamp.unwrap_or_else(chrono::Utc::now);
+        if instr.value_timestamp.is_some() && value_ts.date_naive() < bank_day {
+            return Err((
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                format!(
+                    "the value date {} is before the bank's business date {bank_day}; a closed day cannot be re-booked",
+                    value_ts.date_naive()
+                ),
+            ));
+        }
         sqlx::query(
             r#"INSERT INTO posting_instructions
                  (env_id, posting_id, instruction_type, debit_account, credit_account,
-                  debit_address, credit_address, amount, denomination, value_timestamp, status)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10, now()), 'accepted')"#,
+                  debit_address, credit_address, amount, denomination, value_timestamp, status, business_date)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'accepted', $11)"#,
         )
         .bind(env_id)
         .bind(posting_id)
@@ -1356,7 +1390,8 @@ async fn create_posting_inner(
         .bind(&instr.credit_address)
         .bind(amount)
         .bind(&instr.denomination)
-        .bind(instr.value_timestamp)
+        .bind(value_ts)
+        .bind(bank_day)
         .execute(&mut *tx)
         .await
         .map_err(err_db)?;

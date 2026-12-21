@@ -575,7 +575,7 @@ async fn generate_statement_for_account(
              FROM posting_instructions
             WHERE posting_id IN (SELECT id FROM postings WHERE env_id = $1)
               AND (debit_account = $2 OR credit_account = $2)
-              AND value_timestamp >= $3 AND value_timestamp < $4
+              AND business_date >= $3::date AND business_date < $4::date
               AND status = 'accepted'"#,
     )
     .bind(env_id)
@@ -1448,6 +1448,9 @@ async fn run_scheduled_work(
         .bind(env_id).bind(&batch_id).bind(&idem).bind(generated.len() as i32).bind(schedule_type)
         .fetch_one(&mut *tx).await.map_err(|e| format!("insert batch: {e}"))?;
         let posting_id: Uuid = prow.get("id");
+        let bank_day = crate::handlers::bank_today(&mut tx, env_id)
+            .await
+            .map_err(|(_, reason)| format!("read business date: {reason}"))?;
         for instr in &generated {
             let amount: Decimal = instr.amount.parse().unwrap_or(Decimal::ZERO);
             // A self-referencing leg nets to zero and charges nothing - refuse
@@ -1472,8 +1475,8 @@ async fn run_scheduled_work(
             sqlx::query(
                 r#"INSERT INTO posting_instructions
                      (env_id, posting_id, instruction_type, debit_account, credit_account,
-                      debit_address, credit_address, amount, denomination, value_timestamp, status)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now(), 'accepted')"#,
+                      debit_address, credit_address, amount, denomination, value_timestamp, status, business_date)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now(), 'accepted', $10)"#,
             )
             .bind(env_id)
             .bind(posting_id)
@@ -1484,6 +1487,7 @@ async fn run_scheduled_work(
             .bind(&instr.credit_address)
             .bind(amount)
             .bind(&instr.denomination)
+            .bind(bank_day)
             .execute(&mut *tx)
             .await
             .map_err(|e| format!("insert instruction: {e}"))?;

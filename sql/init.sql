@@ -195,6 +195,10 @@ CREATE TABLE IF NOT EXISTS ledger.posting_instructions (
     amount          NUMERIC(28,10) NOT NULL,
     denomination    TEXT NOT NULL DEFAULT 'CAD',
     value_timestamp TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- The bank's day the movement is booked to: the business-date cursor at
+    -- the moment the posting was accepted. A backdated value timestamp is
+    -- refused against this day, and the day never moves backwards.
+    business_date   DATE NOT NULL DEFAULT CURRENT_DATE,
     status          TEXT NOT NULL DEFAULT 'pending',
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -225,6 +229,10 @@ ALTER TABLE ledger.posting_instructions
     ADD COLUMN IF NOT EXISTS debit_address  TEXT NOT NULL DEFAULT 'DEFAULT';
 ALTER TABLE ledger.posting_instructions
     ADD COLUMN IF NOT EXISTS credit_address TEXT NOT NULL DEFAULT 'DEFAULT';
+ALTER TABLE ledger.posting_instructions
+    ADD COLUMN IF NOT EXISTS business_date DATE NOT NULL DEFAULT CURRENT_DATE;
+CREATE INDEX IF NOT EXISTS idx_ledger_posting_instructions_business_date
+    ON ledger.posting_instructions (env_id, business_date);
 ALTER TABLE ledger.posting_instructions
     ALTER COLUMN amount TYPE NUMERIC(28,10);
 ALTER TABLE ledger.balances
@@ -574,10 +582,17 @@ CREATE TABLE IF NOT EXISTS ledger.transactions (
     description     TEXT,
     value_timestamp TIMESTAMPTZ NOT NULL DEFAULT now(),
     booking_timestamp TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- The bank's day the movement is booked to (the posting instruction's
+    -- day), so a statement reads the bank's days, never wall-clock slices.
+    business_date   DATE NOT NULL DEFAULT CURRENT_DATE,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_ledger_transactions_account ON ledger.transactions (account_id, value_timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_ledger_transactions_posting ON ledger.transactions (posting_id);
+ALTER TABLE ledger.transactions
+    ADD COLUMN IF NOT EXISTS business_date DATE NOT NULL DEFAULT CURRENT_DATE;
+CREATE INDEX IF NOT EXISTS idx_ledger_transactions_business_date
+    ON ledger.transactions (env_id, business_date);
 
 -- Bank8:Ledger statements (generated monthly, stored in Sentin8:Buck)
 CREATE TABLE IF NOT EXISTS ledger.statements (
@@ -1388,6 +1403,33 @@ BEGIN
     END IF;
 END $$;
 
+-- The bank's day, as SQL. A bank that has never closed is booked to today
+-- (`CURRENT_DATE`); once a close has run, the cursor is the day everything is
+-- booked to. `bank_now` carries the same offset to an instant: a hold placed
+-- for seven days expires seven business days later, and a valuation observed
+-- a day ago is stale after one business day has passed - not only after the
+-- wall clock catches up.
+--
+-- Both read `business_dates` under the caller's tenant context, so RLS scopes
+-- them to the current environment. A context-less read sees no cursor and
+-- falls back to the wall clock: fail-safe, never a second truth.
+CREATE OR REPLACE FUNCTION ledger.bank_today(p_env_id uuid) RETURNS date
+LANGUAGE sql STABLE AS $fn$
+    SELECT COALESCE(
+        (SELECT business_date FROM ledger.business_dates WHERE env_id = p_env_id),
+        CURRENT_DATE
+    )
+$fn$;
+
+CREATE OR REPLACE FUNCTION ledger.bank_now(p_env_id uuid) RETURNS timestamptz
+LANGUAGE sql STABLE AS $fn$
+    SELECT now()
+        + make_interval(days => COALESCE(
+            (SELECT (business_date - CURRENT_DATE)::int
+               FROM ledger.business_dates WHERE env_id = p_env_id),
+            0))
+$fn$;
+
 -- ── Deposit holds ─────────────────────────────────────────────────────────
 --
 -- A hold reserves part of a balance without moving it. A card authorisation, a
@@ -1441,6 +1483,50 @@ DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'bank8_ledger_service') THEN
         GRANT SELECT, INSERT, UPDATE ON ledger.holds TO bank8_ledger_service;
+    END IF;
+END $$;
+
+-- ── Arranged facilities ──────────────────────────────────────────────────
+--
+-- The credit an account may reserve beyond its own balance. A collateral-
+-- backed credit line lets its customer's card hold against the customer's
+-- repayment account; that account holds no cash for the purchase, so a hold
+-- backed only by `balance - SUM(active holds)` would refuse every purchase.
+--
+-- The facility is PUBLISHED by the credit engine (lending) and is the
+-- certificate's headroom: the day's limit less what is drawn. The ledger
+-- does not compute it and never guesses it; availability is
+-- `balance + facility - SUM(active holds)`, floored at zero. A facility is
+-- credit, not cash: the sweep and park reads never count it as a place to
+-- take money from.
+--
+-- One row per (account, denomination): an account is the repayment account of
+-- one line in that currency, and the latest published figure is the current
+-- one. Zero is stored rather than deleted, so the last publisher and the time
+-- are visible.
+CREATE TABLE IF NOT EXISTS ledger.account_facilities (
+    env_id          UUID NOT NULL,
+    account_id      UUID NOT NULL REFERENCES ledger.accounts(id),
+    denomination    TEXT NOT NULL,
+    amount          NUMERIC(28,10) NOT NULL DEFAULT 0 CHECK (amount >= 0),
+    -- Who published the figure (the credit engine's workload identity).
+    source          TEXT NOT NULL,
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (env_id, account_id, denomination)
+);
+
+ALTER TABLE ledger.account_facilities ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ledger.account_facilities FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS account_facilities_dml ON ledger.account_facilities;
+CREATE POLICY account_facilities_dml ON ledger.account_facilities
+    USING (sentin8_context_initialized() AND env_id = sentin8_current_env_id())
+    WITH CHECK (sentin8_context_initialized() AND env_id = sentin8_current_env_id());
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'bank8_ledger_service') THEN
+        REVOKE ALL ON ledger.account_facilities FROM bank8_ledger_service;
+        GRANT SELECT, INSERT, UPDATE ON ledger.account_facilities TO bank8_ledger_service;
     END IF;
 END $$;
 

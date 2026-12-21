@@ -116,6 +116,37 @@ pub async fn set_tenant_context(
         .map(|_| ())
 }
 
+/// The bank's current day for an environment: the `business_dates` cursor,
+/// or the wall-clock date when the environment has never closed.
+///
+/// The business date is the day everything in the bank is booked to
+/// (`eod.rs`). The caller supplies the connection so the read sees the same
+/// tenant context as the write it stamps; RLS scopes `business_dates` to the
+/// current env.
+pub async fn bank_today(
+    conn: &mut sqlx::PgConnection,
+    env_id: uuid::Uuid,
+) -> Result<chrono::NaiveDate, (axum::http::StatusCode, String)> {
+    sqlx::query_scalar("SELECT ledger.bank_today($1)")
+        .bind(env_id)
+        .fetch_one(conn)
+        .await
+        .map_err(err_db)
+}
+
+/// The bank's current instant: wall clock plus the business-date offset, so
+/// a hold placed for seven days expires seven business days later.
+pub async fn bank_now(
+    conn: &mut sqlx::PgConnection,
+    env_id: uuid::Uuid,
+) -> Result<chrono::DateTime<chrono::Utc>, (axum::http::StatusCode, String)> {
+    sqlx::query_scalar("SELECT ledger.bank_now($1)")
+        .bind(env_id)
+        .fetch_one(conn)
+        .await
+        .map_err(err_db)
+}
+
 /// Extended tenant context setter - resolves admin flags from the caller's
 /// scopes (option a) and passes the Auth user UUID for holder-scoped RLS.
 /// Use this for handlers that read `accounts`, `flags`, or

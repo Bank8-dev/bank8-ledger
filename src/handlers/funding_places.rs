@@ -159,11 +159,13 @@ async fn load_places(
         let product_id: Option<Uuid> = row.get("product_id");
         let balance: Decimal = row.get("balance");
 
-        // Active holds on this account, in this denomination.
+        // Active holds on this account, in this denomination, on the bank's
+        // clock - the same active set the availability calculation counts.
         let held: Decimal = sqlx::query_scalar(
             "SELECT COALESCE(SUM(amount), 0) FROM holds \
               WHERE account_id = $1 AND denomination = $2 \
-                AND released_at IS NULL AND (expires_at IS NULL OR expires_at > now())",
+                AND released_at IS NULL \
+                AND (expires_at IS NULL OR expires_at > ledger.bank_now(env_id))",
         )
         .bind(account_id)
         .bind(&place_denom)

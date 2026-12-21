@@ -163,7 +163,8 @@ Complete table inventory with purpose and visibility:
 | `statements` | Generated statement metadata (payload in Storage) | env |
 | `schedules` / `jobs` / `dlq` | Scheduled-posting engine + job log + local dead-letter | env |
 | `customers` | Banking customer records (`sentin8_auth_user_id` nullable) | env |
-| `holds` | Reserving balance without moving it - a card authorisation, a pending cheque, a dispute. `available = balance - SUM(active holds)` with the active set enforced by a partial index; a release is final history with a mandatory reason; `(account_id, reason, external_ref)` idempotency makes a retried authorisation update rather than stack. Holder-scoped: a customer sees only their own accounts' holds | FORCE |
+| `holds` | Reserving balance without moving it - a card authorisation, a pending cheque, a dispute. `available = balance + facility - SUM(active holds)` (the facility is the arranged credit published per account and denomination, `account_facilities`) with the active set enforced by a partial index; a release is final history with a mandatory reason; `(account_id, reason, external_ref)` idempotency makes a retried authorisation update rather than stack. Holder-scoped: a customer sees only their own accounts' holds | FORCE |
+| `account_facilities` | The arranged facility published against an account: the credit a hold may reserve beyond the account's own balance, one row per (account, denomination). The credit engine publishes its line's headroom (`limit - drawn`) on the customer's repayment account; the ledger stores and reports it and never computes it. Credit, not cash: the sweep and park reads never count it | FORCE |
 | `flag_definitions` / `flags` / `account_flags` | Flag library + instances + account bindings | holder (flags) |
 | `restriction_definitions` / `restriction_sets` | Restriction library + instances | holder (sets) |
 | `parameters` / `parameter_values` / `parameter_value_hierarchy_nodes` / `global_parameters` | Parameter library + resolution hierarchy (global → product → account) | env |
@@ -330,7 +331,7 @@ authorization gates (Shield step-5 targets; every handler also
 | Family | Endpoints | Gate |
 |---|---|---|
 | Accounts | `GET/POST /v1/accounts`, `GET /v1/accounts/{id}`, `POST /v1/accounts/{id}/owner-match` (M2M only; returns whether the customer account belongs to the supplied auth user, never the owner's identity), `…/balances`, `…/transactions`, `…/statements`, `…/schedules`, `…/attributes`, `…/devices`, `…/schedule-tags`, `…/effective-rate`, `…/funding-places` (the customer's own places that could fund this account, ranked by the order the caller asks for) | `bank8:ledger:accounts:read` / `:write` |
-| Holds | `POST /v1/holds`, `GET /v1/holds/{id}`, `DELETE /v1/holds/{id}` (release), `GET /v1/accounts/{id}/holds`, `GET /v1/accounts/{id}/availability` | `bank8:ledger:holds:read` / `:write` |
+| Holds | `POST /v1/holds`, `GET /v1/holds/{id}`, `DELETE /v1/holds/{id}` (release), `GET /v1/accounts/{id}/holds`, `GET /v1/accounts/{id}/availability`, `GET /v1/accounts/{id}/facility`, `PUT /v1/accounts/{id}/facility` | `bank8:ledger:holds:read` / `:write`, `bank8:ledger:facility:write` |
 | Products | `GET/POST /v1/products`, `GET /v1/products/{id}`, `POST …/{id}/activate`, `…/{id}/versions` | `bank8:ledger:products:read` / `:write` / `:publish` |
 | Postings | `POST /v1/postings`, `POST /v1/postings/async`, `GET /v1/postings/{id}`, `GET …/instructions`, `GET /v1/post-posting-failures`, `POST …/{id}/republish` | `bank8:ledger:postings:read` / `:write` / `:dry_run` |
 | Balances v2 | `GET /v2/balances/live`, `/v2/balances/end`, `/v2/balances/series` | `bank8:ledger:balances:read` |
@@ -368,6 +369,35 @@ The account
 RLS policy also admits an M2M account reader only when its live context
 contains `bank8:ledger:accounts:read`, and always constrains it to the
 resolved environment.
+
+**Holds, and the arranged facility a hold may reserve.** A hold reserves
+part of a balance without moving it. Availability is `balance + facility -
+SUM(active holds)`, floored at zero. The facility is an arranged credit line
+published against the account by the credit engine: a collateral-backed card
+holds against the customer's repayment account, which holds no cash for a
+purchase, so the day's headroom (`limit - drawn`) is what the hold may
+reserve beyond the balance. The ledger stores and reports the facility
+(`PUT/GET /v1/accounts/{id}/facility`, scope `bank8:ledger:facility:write`
+for the write) and never computes it; a hold within the balance still needs
+no facility. The facility is credit, not cash: the funding-place and park
+reads count the balance less holds only, so a repayment sweep can never draw
+against a credit line. Expiry is measured on the bank's clock
+(`ledger.bank_now`), so a hold placed for seven days expires seven business
+days later - a day the bank has advanced releases the holds that day's clock
+has passed.
+
+**The business date is the bank's day.** `business_dates` holds one row per
+environment: the date the bank is booked to. A bank that has never closed is
+booked to today. Every posting instruction and transaction carries the
+business date it was booked on, and a posting whose value date falls before
+the bank's day is refused (422) - a closed day is history, not a booking
+target. The EOD close (`POST /v1/eod/close`, scope
+`bank8:ledger:schedules:write`) snapshots every balance for the date and
+advances the cursor one day; closing the same date twice writes no new
+snapshots and never skips a day. `GET /v1/business-date` answers the day and
+the matching bank instant (`ledger.bank_now`), so a caller's staleness window
+or expiry in days follows the bank's calendar. A statement slices by the
+business date, never by a wall-clock timestamp.
 
 **A deposit's rate is the ledger's to answer for.** A deposit product
 carries its rate as data - a flat `interest_rate`, or a `rate_tiers`
@@ -588,6 +618,16 @@ flowchart TD
 - Rejected defaults: silent `let _ =` on in-transaction writes
   (mandatory `?` propagation); header-based tenant override without
   token binding.
+- **The bank has one calendar.** The business date is the day every posting is
+  booked to and the day a close advances. A posting instruction and its
+  transactions carry that day; a value date before it is refused. A hold's
+  expiry and a caller's staleness window follow the bank's clock, so
+  advancing the day moves the bank's calendar without touching the wall
+  clock.
+- **An arranged facility is credit, never cash.** The ledger stores and
+  reports the credit engine's facility; `available = balance + facility -
+  SUM(active holds)`. The funding-place and park reads count the balance
+  less holds only, so a repayment can never be drawn against a credit line.
 - **The customer holder link names the CUSTOMER, never the caller.**
   `sentin8_auth_user_id` is stamped only when the caller is recording
   themselves (the request email equals the token email,
