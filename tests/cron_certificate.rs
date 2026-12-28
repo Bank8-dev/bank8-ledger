@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: Copyright Contributors to the Bank8:Ledger
 // SPDX-License-Identifier: Apache-2.0
 
-//! The cron proxy-back credential (TST-8, DESIGN.md "The funding places" and
+//! The cron proxy-back credential (DESIGN.md "The funding places" and
 //! the internal schedule route).
 //!
 //! Sentin8:Cron fires the ledger's internal schedule route, the func-host
@@ -87,7 +87,7 @@ fn the_cron_grant_resolves_through_the_workload_registry() {
 
 #[test]
 fn every_ledger_handler_route_accepts_the_workload_certificate() {
-    // TST-8: every route a service caller reaches uses the dual `verify`,
+    // every route a service caller reaches uses the dual `verify`,
     // never a bearer-only check. The switch and the credit engine present a
     // workload certificate and no bearer token.
     let mut offenders = Vec::new();

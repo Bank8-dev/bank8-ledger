@@ -22,17 +22,17 @@ CREATE TABLE IF NOT EXISTS ledger.accounts (
     account_type    TEXT NOT NULL CHECK (account_type IN ('customer', 'internal')),
     product_type    TEXT,
     nickname        TEXT,
-    -- Generated per product and unique within the environment (CAP-4).
+    -- Generated per product and unique within the environment.
     -- Required by loan agreements, statements and every ISO 20022 message,
     -- so it is a real column rather than a presentation-layer convention.
     account_number  TEXT,
     status          TEXT NOT NULL DEFAULT 'active'
         CHECK (status IN ('active', 'closed', 'frozen', 'pending', 'opening', 'closing', 'cancelled')),
     denomination    TEXT NOT NULL DEFAULT 'CAD',
-    -- The currencies this account may hold (CAP-4). The primary
+    -- The currencies this account may hold. The primary
     -- `denomination` is always a member.
     permitted_denominations TEXT[] NOT NULL DEFAULT '{}',
-    -- Joint-account holders (CAP-4). The owning `customer_id` is the
+    -- Joint-account holders. The owning `customer_id` is the
     -- primary party; stakeholders are additional parties with access.
     stakeholder_ids UUID[] NOT NULL DEFAULT '{}',
     -- A/P/L side of the account: ASSET grows with a credit, LIABILITY with
@@ -47,7 +47,7 @@ CREATE TABLE IF NOT EXISTS ledger.accounts (
     deleted_at      TIMESTAMPTZ
 );
 
--- CAP-4 additive columns: `CREATE TABLE IF NOT EXISTS` above is a no-op on a
+-- additive columns: `CREATE TABLE IF NOT EXISTS` above is a no-op on a
 -- database that already carries `ledger.accounts`, so every new column is
 -- also declared idempotently here. These statements are safe on a fresh
 -- schema (the columns already exist) and bring an existing one up to date.
@@ -186,12 +186,12 @@ CREATE TABLE IF NOT EXISTS ledger.posting_instructions (
     instruction_type TEXT NOT NULL,
     debit_account   UUID NOT NULL,
     credit_account  UUID NOT NULL,
-    -- CAP-2: the balance address each leg lands on. `DEFAULT` is the live
+    -- the balance address each leg lands on. `DEFAULT` is the live
     -- position; `ACCRUED` is where interest is parked before it is applied.
     -- Without this an accrual had nowhere to go and was silently dropped.
     debit_address   TEXT NOT NULL DEFAULT 'DEFAULT',
     credit_address  TEXT NOT NULL DEFAULT 'DEFAULT',
-    -- CAP-5: 28,10 like transactions - 20,2 lost interest cents.
+    -- 28,10 like transactions - 20,2 lost interest cents.
     amount          NUMERIC(28,10) NOT NULL,
     denomination    TEXT NOT NULL DEFAULT 'CAD',
     value_timestamp TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -213,7 +213,7 @@ CREATE TABLE IF NOT EXISTS ledger.balances (
     denomination    TEXT NOT NULL DEFAULT 'CAD',
     address         TEXT NOT NULL DEFAULT 'DEFAULT',
     phase           TEXT NOT NULL DEFAULT 'COMMITTED',
-    -- CAP-5: one money scale across the vertical.
+    -- one money scale across the vertical.
     amount          NUMERIC(28,10) NOT NULL DEFAULT 0,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -222,7 +222,7 @@ CREATE TABLE IF NOT EXISTS ledger.balances (
 
 CREATE INDEX IF NOT EXISTS idx_ledger_balances_account ON ledger.balances (account_id);
 
--- CAP-2 / CAP-5 additive changes. `CREATE TABLE IF NOT EXISTS` is a no-op on
+-- / additive changes. `CREATE TABLE IF NOT EXISTS` is a no-op on
 -- an existing database, so the new columns are declared idempotently and the
 -- money columns widened to the vertical's single scale (28,10).
 ALTER TABLE ledger.posting_instructions
@@ -238,7 +238,7 @@ ALTER TABLE ledger.posting_instructions
 ALTER TABLE ledger.balances
     ALTER COLUMN amount TYPE NUMERIC(28,10);
 
--- CAP-2: per-account accrued interest, keyed per calendar day so a Cron
+-- per-account accrued interest, keyed per calendar day so a Cron
 -- retry can never double-accrue. The application run consumes the unapplied
 -- rows and clears them through a real ACCRUED -> DEFAULT posting.
 CREATE TABLE IF NOT EXISTS ledger.accruals (
@@ -624,7 +624,7 @@ CREATE INDEX IF NOT EXISTS idx_ledger_account_schedule_assocs_account ON ledger.
 -- completion (design §8.0). All env-scoped, RLS-enabled, no migration
 -- code (new platform - re-seed via `vertical init`).
 
--- Journal events (LC-2): append-only hash-chained journal. INSERT-only
+-- Journal events append-only hash-chained journal. INSERT-only
 -- at the SQL level - no UPDATE/DELETE policy is created (append-only).
 CREATE TABLE IF NOT EXISTS ledger.journal_events (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -640,7 +640,7 @@ CREATE TABLE IF NOT EXISTS ledger.journal_events (
 CREATE INDEX IF NOT EXISTS idx_ledger_journal_events_resource
     ON ledger.journal_events (env_id, resource_type, resource_id, created_at DESC);
 
--- Adjustments (LC-3): retroactive recomputation of account state.
+-- Adjustments retroactive recomputation of account state.
 CREATE TABLE IF NOT EXISTS ledger.adjustments (
     id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     env_id              UUID NOT NULL,
@@ -656,7 +656,7 @@ CREATE TABLE IF NOT EXISTS ledger.adjustments (
 CREATE INDEX IF NOT EXISTS idx_ledger_adjustments_account
     ON ledger.adjustments (env_id, account_id, created_at DESC);
 
--- Plans (LC-8): bundled product terms across accounts.
+-- Plans bundled product terms across accounts.
 CREATE TABLE IF NOT EXISTS ledger.plans (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     env_id          UUID NOT NULL,
@@ -686,7 +686,7 @@ CREATE TABLE IF NOT EXISTS ledger.plan_migrations (
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Processing groups (LC-5): timezone-offset EOD batching (Cron is UTC-only,
+-- Processing groups timezone-offset EOD batching (Cron is UTC-only,
 -- cron design §4.2a - offsets are ledger-side).
 CREATE TABLE IF NOT EXISTS ledger.processing_groups (
     id                      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -701,7 +701,7 @@ CREATE TABLE IF NOT EXISTS ledger.processing_groups (
     UNIQUE (env_id, name)
 );
 
--- Calendar model completion (LC-6): events, periods, bookkeeping dates.
+-- Calendar model completion events, periods, bookkeeping dates.
 CREATE TABLE IF NOT EXISTS ledger.calendar_events (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     env_id          UUID NOT NULL,
@@ -733,7 +733,7 @@ CREATE TABLE IF NOT EXISTS ledger.bookkeeping_dates (
     UNIQUE (calendar_id, effective_date)
 );
 
--- Schedule tags (LC-7): activation control for schedules.
+-- Schedule tags activation control for schedules.
 CREATE TABLE IF NOT EXISTS ledger.schedule_tags (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     env_id          UUID NOT NULL,
@@ -760,7 +760,7 @@ CREATE TABLE IF NOT EXISTS ledger.account_schedule_tags (
     UNIQUE (account_id, tag_id)
 );
 
--- Payment devices (LC-13): card/device tokens attached to accounts.
+-- Payment devices card/device tokens attached to accounts.
 CREATE TABLE IF NOT EXISTS ledger.payment_devices (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     env_id          UUID NOT NULL,
@@ -774,7 +774,7 @@ CREATE TABLE IF NOT EXISTS ledger.payment_devices (
 CREATE INDEX IF NOT EXISTS idx_ledger_payment_devices_account
     ON ledger.payment_devices (env_id, account_id);
 
--- Account attributes (LC-13): per-account attribute values.
+-- Account attributes per-account attribute values.
 CREATE TABLE IF NOT EXISTS ledger.account_attributes (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     env_id          UUID NOT NULL,
@@ -786,7 +786,7 @@ CREATE TABLE IF NOT EXISTS ledger.account_attributes (
     UNIQUE (account_id, attribute_key)
 );
 
--- Global parameters (LC-11): env-wide parameter hierarchy.
+-- Global parameters env-wide parameter hierarchy.
 -- Resolution order: global → product → account (instance).
 CREATE TABLE IF NOT EXISTS ledger.global_parameters (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -799,7 +799,7 @@ CREATE TABLE IF NOT EXISTS ledger.global_parameters (
     UNIQUE (env_id, name)
 );
 
--- Supervisor contracts (LC-9): cross-account contracts (sweeps, rebalancing).
+-- Supervisor contracts cross-account contracts (sweeps, rebalancing).
 CREATE TABLE IF NOT EXISTS ledger.supervisor_contracts (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     env_id          UUID NOT NULL,
@@ -813,7 +813,7 @@ CREATE TABLE IF NOT EXISTS ledger.supervisor_contracts (
     UNIQUE (env_id, name)
 );
 
--- Bulk batches (LC-15): account migrations + bulk account updates
+-- Bulk batches account migrations + bulk account updates
 -- (Sentin8 Jobs bulk-operations pattern).
 CREATE TABLE IF NOT EXISTS ledger.account_migrations (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -1023,7 +1023,7 @@ DROP POLICY IF EXISTS balances_select ON ledger.balances;
 CREATE POLICY balances_select ON ledger.balances FOR SELECT
     USING (sentin8_context_initialized() AND env_id = sentin8_current_env_id());
 
--- CAP-2: accrued interest is env-scoped like every other ledger row.
+-- accrued interest is env-scoped like every other ledger row.
 ALTER TABLE ledger.accruals ENABLE ROW LEVEL SECURITY;
 ALTER TABLE ledger.accruals FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS accruals_dml ON ledger.accruals;
@@ -1305,7 +1305,7 @@ BEGIN
     END IF;
 END $$;
 
--- ── LEDG-1: end-of-day balance history ────────────────────────────────────
+-- ── end-of-day balance history ────────────────────────────────────
 --
 -- `balances` holds only the CURRENT position. Statements, interest
 -- calculations, and any "what was my balance on the 3rd?" question need the
@@ -1328,7 +1328,7 @@ CREATE TABLE IF NOT EXISTS ledger.balance_snapshots (
     address         TEXT NOT NULL DEFAULT 'DEFAULT',
     phase           TEXT NOT NULL DEFAULT 'COMMITTED',
     business_date   DATE NOT NULL,
-    -- The same NUMERIC(28,10) scale as `balances` (CAP-5).
+    -- The same NUMERIC(28,10) scale as `balances`.
     amount          NUMERIC(28,10) NOT NULL,
     -- Which close produced this row, for audit and for targeted re-runs.
     processing_group_id UUID,
@@ -1374,7 +1374,7 @@ BEGIN
     END IF;
 END $$;
 
--- ── LEDG-1: the business date ─────────────────────────────────────────────
+-- ── the business date ─────────────────────────────────────────────
 --
 -- One row per environment: the date the bank is currently booked to. Backdated
 -- postings are refused against it, and the EOD close advances it. Kept
@@ -1453,7 +1453,7 @@ CREATE TABLE IF NOT EXISTS ledger.holds (
     env_id          UUID NOT NULL,
     account_id      UUID NOT NULL REFERENCES ledger.accounts(id),
     denomination    TEXT NOT NULL,
-    -- Money is NUMERIC(28,10) like every other position (CAP-5).
+    -- Money is NUMERIC(28,10) like every other position.
     amount          NUMERIC(28,10) NOT NULL CHECK (amount > 0),
     -- What the hold is for, and the caller's id for it. The pair is unique per
     -- account so a retried authorisation updates rather than stacks.

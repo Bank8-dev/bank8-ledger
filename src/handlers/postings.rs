@@ -32,10 +32,10 @@ pub struct PostingInstruction {
     pub instruction_type: String,
     pub debit_account: Uuid,
     pub credit_account: Uuid,
-    /// Balance address for the debit leg (CAP-2).
+    /// Balance address for the debit leg.
     #[serde(default = "default_address")]
     pub debit_address: String,
-    /// Balance address for the credit leg (CAP-2).
+    /// Balance address for the credit leg.
     #[serde(default = "default_address")]
     pub credit_address: String,
     pub amount: String,
@@ -475,7 +475,7 @@ pub async fn create_posting(
         .map_err(err_db)?;
 
         // Update balances: debit decreases, credit increases (COMMITTED phase).
-        // The ADDRESS comes from the instruction (CAP-2): `DEFAULT` is the live
+        // The ADDRESS comes from the instruction `DEFAULT` is the live
         // position, `ACCRUED` parks interest until application.
         sqlx::query(
             r#"INSERT INTO balances (env_id, account_id, denomination, address, phase, amount)

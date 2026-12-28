@@ -582,7 +582,7 @@ mod tests {
         assert_eq!(FundingOrder::parse("cheapest"), None);
     }
 
-    // ── The repayment places (BRD-18) ────────────────────────────────────
+    // ── The repayment places ────────────────────────────────────
 
     #[test]
     fn the_repayment_account_itself_is_a_repayment_source() {

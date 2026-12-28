@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: Copyright Contributors to the Bank8:Ledger
 // SPDX-License-Identifier: Apache-2.0
 
-//! Money moves by yield, the parking direction (BRD-18, DESIGN.md "Funding
+//! Money moves by yield, the parking direction (DESIGN.md "Funding
 //! places").
 //!
 //! One rule, two directions: a repayment is taken from where the money earns

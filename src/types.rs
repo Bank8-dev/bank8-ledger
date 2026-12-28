@@ -95,7 +95,7 @@ pub struct PostingInstructionV2 {
     pub instruction_type: String, // 9 types
     pub debit_account: Uuid,
     pub credit_account: Uuid,
-    /// Balance address the debit leg lands on (CAP-2). `DEFAULT` is the
+    /// Balance address the debit leg lands on. `DEFAULT` is the
     /// live position; `ACCRUED` parks interest before application.
     #[serde(default = "default_address")]
     pub debit_address: String,

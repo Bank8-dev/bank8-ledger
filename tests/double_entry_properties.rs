@@ -244,7 +244,7 @@ fn high_precision_amounts_are_compared_exactly() {
     assert!(check_double_entry(&[instr("TRANSFER_OUT", "0.0000000001", "USD")]).is_ok());
 }
 
-/// BRD-12: a posting never assumes one currency. The instruction's denomination
+/// a posting never assumes one currency. The instruction's denomination
 /// is optional and resolves from the accounts; given, it must agree with both.
 #[test]
 fn the_posting_denomination_is_the_movements_own_currency_not_a_default() {

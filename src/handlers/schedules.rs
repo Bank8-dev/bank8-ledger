@@ -1331,7 +1331,7 @@ async fn run_scheduled_work(
             chrono::Utc::now().format("%Y%m%d")
         );
 
-        // Double-entry validation (CAP-3) - the SAME check the interactive
+        // Double-entry validation - the SAME check the interactive
         // path runs at `postings.rs`, applied to the whole batch BEFORE any row
         // is written.
         //
@@ -1358,7 +1358,7 @@ async fn run_scheduled_work(
         crate::handlers::postings::check_double_entry(&for_validation)
             .map_err(|e| format!("scheduled batch refused: {e}"))?;
 
-        // Module validation (CAP-3 remainder). The per-instruction degenerate
+        // Module validation (remainder). The per-instruction degenerate
         // guard and the batch balance check above enforce the *ledger's* rules;
         // this enforces the *product's* - limits, maximum balance, overdraft.
         //
@@ -1492,7 +1492,7 @@ async fn run_scheduled_work(
             .await
             .map_err(|e| format!("insert instruction: {e}"))?;
             // Debit decreases (fees charge the account), credit increases.
-            // The ADDRESS comes from the instruction (CAP-2).
+            // The ADDRESS comes from the instruction.
             sqlx::query(
                 r#"INSERT INTO balances (env_id, account_id, denomination, address, phase, amount)
                    VALUES ($1, $2, $3, $4, 'COMMITTED', -($5))
@@ -2105,7 +2105,7 @@ mod schedule_tests {
         );
     }
 
-    /// CAP-3: a scheduled batch is held to the same double-entry invariant as
+    /// a scheduled batch is held to the same double-entry invariant as
     /// an interactive one.
     ///
     /// The per-instruction guard catches a single degenerate leg, but it cannot

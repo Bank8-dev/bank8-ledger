@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: Copyright Contributors to the Bank8:Ledger
 // SPDX-License-Identifier: Apache-2.0
 
-//! End-of-day balance history (LEDG-1).
+//! End-of-day balance history.
 //!
 //! `balances` holds only the current position, so any question of the form
 //! "what was the balance on the 3rd?" - a customer statement, an interest

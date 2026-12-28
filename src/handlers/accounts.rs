@@ -437,7 +437,7 @@ pub async fn create_account(
         }
     }
 
-    // CAP-4: customer accounts get a human-facing account number, generated
+    // customer accounts get a human-facing account number, generated
     // per environment and unique within it. Internal counterparty plumbing
     // accounts are machine-facing and keep theirs NULL.
     let account_number: Option<String> = if req.account_type == "customer" {

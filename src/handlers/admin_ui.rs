@@ -417,7 +417,7 @@ pub async fn submit_product_version(
     Ok(Json(AdminUiResponse::redirect(format!("products/{id}"))))
 }
 
-// ── Admin form submissions - non-product resources (RECON-5) ────────────
+// ── Admin form submissions - non-product resources ────────────
 
 fn form_str(body: &serde_json::Value, key: &str) -> Option<String> {
     body[key]
@@ -878,7 +878,7 @@ pub async fn discard_dlq_entry(
     Ok(Json(AdminUiResponse::redirect("dlq")))
 }
 
-// ── Registration-declared data endpoints (RECON-5) ──────────────────────
+// ── Registration-declared data endpoints ──────────────────────
 
 /// Reconciliation totals for the admin postings view (typed body).
 #[derive(Debug, serde::Serialize, utoipa::ToSchema)]

@@ -10,7 +10,7 @@
 //! arithmetic) against a live PostgreSQL using the same SQL the
 //! handlers run. Skipped at runtime when `DATABASE_URL` is not
 //! reachable (plain `cargo test` without infra), matching the
-//! platform's TEST-SYS-3 pattern.
+//! platform's pattern.
 //!
 //! These tests do NOT test the handlers' HTTP/auth/policy layers -
 //! those are covered by the policy suites and e2e. This layer owns the
@@ -679,7 +679,7 @@ async fn schedule_due_window_select() {
     tx.commit().await.expect("commit");
 }
 
-// ── LEDG-1: end-of-day balance history ────────────────────────────────────
+// ── end-of-day balance history ────────────────────────────────────
 
 /// A snapshot is written once per (account, denom, address, phase, date):
 /// re-running the close for a date must converge, not duplicate. This is what
@@ -912,12 +912,12 @@ async fn the_business_date_advances_by_one_day_at_a_time() {
     assert_eq!(replay, 0, "a replayed close must not skip a day");
 }
 
-// ── TST-8: the posting engine, end to end ─────────────────────────────────
+// ── the posting engine, end to end ─────────────────────────────────
 //
 // These drive the tables the posting path writes, in the same order it writes
 // them, so the *mechanics* of booking a movement are verified: instructions are
 // recorded, balances move in the right direction, the outbox event is emitted,
-// and the address-scoped routing (CAP-2) actually separates the live position
+// and the address-scoped routing actually separates the live position
 // from an accrued one.
 //
 // The pure double-entry arithmetic is covered in `double_entry_properties.rs`;
@@ -1098,7 +1098,7 @@ async fn posting_conserves_the_total_across_legs() {
     );
 }
 
-/// CAP-2: an address-scoped posting keeps the live position and the accrued
+/// an address-scoped posting keeps the live position and the accrued
 /// position in separate rows, so an accrual does not overstate the balance a
 /// customer can spend.
 #[tokio::test]
