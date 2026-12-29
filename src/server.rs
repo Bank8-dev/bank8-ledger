@@ -60,14 +60,34 @@ pub async fn build_state(
         }
     };
 
-    // The service's own workload transport (CERTFREE-4V): the
-    // `ledger` certificate presents in the TLS handshake - the
-    // receiving service's TLS layer authenticates it and the registry
-    // map authorizes the scopes. Non-fatal on failure - the Func/Cron
-    // clients keep the static dev tokens until the next boot.
-    match build_workload_http(&config.sentin8_auth_issuer, "ledger").await {
-        Ok(http) => config.m2m_http = Some(http),
-        Err(e) => tracing::warn!(error = %e, "ledger workload transport unavailable - degraded"),
+    // The service's own workload identity (CERTFREE-4V): the `ledger`
+    // certificate presents in the TLS handshake - the receiving service's
+    // TLS layer authenticates it and the registry map authorizes the
+    // scopes. The Flow client is constructed from the identity paths, not
+    // from a `sentin8-middleware` transport: the Flow SDK pins its own
+    // platform SDK generation, so a transport value cannot cross between
+    // them. Non-fatal on failure - the statement-regen step degrades.
+    match sentin8::auth::m2m::ensure_workload_certificate(
+        &config.sentin8_auth_issuer,
+        "ledger",
+        &sentin8::auth::m2m::platform_ca_path(),
+    )
+    .await
+    {
+        Ok(cert) => match sentin8_flow_sdk::client::FlowClient::with_workload_identity(
+            &config.sentin8_flow_url,
+            &cert.ca_cert_path,
+            &cert.cert_path,
+            &cert.key_path,
+        ) {
+            Ok(c) => config.flow_client = Some(c),
+            Err(e) => {
+                tracing::warn!(error = %e, "ledger flow client unavailable - statement regen degraded")
+            }
+        },
+        Err(e) => {
+            tracing::warn!(error = %e, "ledger workload certificate unavailable - statement regen degraded")
+        }
     }
 
     // Cert-presenting transport for statement document uploads (design

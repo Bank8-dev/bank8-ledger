@@ -44,15 +44,18 @@ pub struct LedgerConfig {
     /// caches are reused across every request (5-minute TTL each).
     /// Cloning is cheap (the caches live behind an `Arc`).
     pub sentin8_auth_client: AuthClient,
-    /// Certificate-presenting transport for the service's own
+    /// Certificate-presenting Flow client for the service's own
     /// workload identity (CERTFREE-4V - no M2M token exists): the
     /// `ledger` certificate presents in the TLS handshake - the
     /// receiving service's TLS layer authenticates it and the
-    /// enroll-published registry map authorizes the scopes.
-    pub m2m_http: Option<reqwest::Client>,
+    /// enroll-published registry map authorizes the scopes. The Flow
+    /// client is built from the workload identity paths rather than a
+    /// shared `sentin8-middleware` transport: the Flow SDK pins its own
+    /// platform SDK generation, so a transport type cannot cross the two.
+    pub flow_client: Option<sentin8_flow_sdk::client::FlowClient>,
     /// Certificate-presenting transport for the `ledger-storage`
     /// workload (statement document uploads to Sentin8:Storage -
-    /// design §10). Distinct from `m2m_http` because the scope grants
+    /// design §10). Distinct from `flow_client` because the scope grants
     /// differ (`sentin8:storage:env:write`/`read` vs the domain scopes).
     pub storage_http: Option<reqwest::Client>,
 }
@@ -65,7 +68,7 @@ impl std::fmt::Debug for LedgerConfig {
             .field("database_url", &"<redacted>")
             .field("sentin8_auth_issuer", &self.sentin8_auth_issuer)
             .field("stream_family", &self.stream_family)
-            .field("m2m_http", &self.m2m_http.is_some())
+            .field("flow_client", &self.flow_client.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -121,7 +124,7 @@ impl LedgerConfig {
                     .unwrap_or_else(|_| cfg.sentin8_auth_issuer()),
                 ..Default::default()
             }),
-            m2m_http: None,
+            flow_client: None,
             storage_http: None,
         }
     }

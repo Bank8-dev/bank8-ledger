@@ -97,16 +97,13 @@ pub(crate) async fn trigger_regen_workflow(
 ) {
     use sentin8_flow_sdk::client::{CallbackConfig, CreateWorkflowRequest, LogicVersion};
 
-    // Cert-presenting Flow client (CERTFREE-4V): rides the boot-installed
-    // `ledger` workload transport - Flow's TLS layer authenticates the
-    // handshake and its certificate-first gate resolves the workload.
-    // A missing transport degrades to the documented dev-plain fallback
-    // (Flow rejects it loudly at the authorization gate).
-    let client = match &state.config.m2m_http {
-        Some(http) => sentin8_flow_sdk::client::FlowClient::from_transport(
-            &state.config.sentin8_flow_url,
-            sentin8::middleware::http_client::Sentin8HttpClient::from_client(http.clone()),
-        ),
+    // Cert-presenting Flow client (CERTFREE-4V): the boot-built client
+    // presents the `ledger` workload certificate - Flow's TLS layer
+    // authenticates the handshake and its certificate-first gate resolves
+    // the workload. A missing client degrades to the documented dev-plain
+    // fallback (Flow rejects it loudly at the authorization gate).
+    let client = match &state.config.flow_client {
+        Some(c) => c.clone(),
         None => sentin8_flow_sdk::client::FlowClient::new_dev_plain(
             state.config.sentin8_flow_url.clone(),
         ),
